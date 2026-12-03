@@ -34,9 +34,10 @@ use Throwable;
  * document was issued, and sent, long ago.
  *
  * One row per (company_id, document_id): adopting again returns it, when it is the same type for
- * the same invoiceable. The row is inserted in a savepoint, so adopting inside a host transaction
- * survives a concurrent adoption of the same document (on PostgreSQL a failed insert would
- * otherwise abort the host transaction).
+ * the same invoiceable, issued or superseded (and, for a known document, of the same total). The
+ * row is inserted in a savepoint, so adopting inside a host transaction survives a concurrent
+ * adoption of the same document (on PostgreSQL a failed insert would otherwise abort the host
+ * transaction).
  *
  * A receipt or credit note links to the documents it settles or credits, which must already be in
  * the package: adopt in the order Moloni issued them. They are locked in ascending id order and
