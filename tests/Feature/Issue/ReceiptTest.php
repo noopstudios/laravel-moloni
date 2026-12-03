@@ -245,7 +245,7 @@ it('refuses a later receipt for money a committed pending receipt already takes'
     $b = rpInvoice(8002, 5000);
     $first = rpPending([[$a, 10000], [$b, 5000]]);
 
-    // A true interleaving of two transactions is in ReceiptMysqlTest (MySQL only).
+    // A true interleaving of two transactions is in ReceiptConcurrencyTest (MySQL and PostgreSQL).
     expect(fn () => Moloni::receipt(Order::create(), [[$b, 1000]], rpPayment(1000)))
         ->toThrow(InvalidArgumentException::class)
         ->and(fn () => Moloni::receipt(Order::create(), [[$a, 2400]], rpPayment(2400)))
@@ -496,7 +496,7 @@ it('returns the same receipt for the same idempotency key and refuses other allo
     Http::assertNothingSent();
 });
 
-// A same-key call committing while this one waits is in ReceiptMysqlTest (two real transactions).
+// A same-key call committing while this one waits is in ReceiptConcurrencyTest (two real transactions).
 
 it('never looks up a key when the caller gave none', function () {
     Queue::fake();
