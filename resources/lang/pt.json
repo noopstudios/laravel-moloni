@@ -252,6 +252,7 @@
     "The Moloni document :id is already in the package, but not as an issued document.": "O documento :id do Moloni já está no pacote, mas não como documento emitido.",
     "The Moloni document :id is already in the package with another total.": "O documento :id do Moloni já está no pacote com outro total.",
     "A request for :reference in the package has not been confirmed yet: reconcile it instead of adopting the document.": "Um pedido para :reference no pacote ainda não foi confirmado: reconcilie-o em vez de adotar o documento.",
+    "A receipt of the package on :reference has not been confirmed yet: reconcile it before adopting receipts.": "Um recibo do pacote sobre :reference ainda não foi confirmado: reconcilie-o antes de adotar recibos.",
     "The Moloni document :id is not of the type :type.": "O documento :id do Moloni não é do tipo :type.",
     "The Moloni document :id, which :reference settles or credits, is not in the package: adopt it first.": "O documento :id do Moloni, que :reference liquida ou credita, não está no pacote: adote-o primeiro.",
     "The document :document has a credit note whose lines the package does not know; credit it in Moloni.": "O documento :document tem uma nota de crédito cujas linhas o pacote desconhece; credite-o no Moloni.",

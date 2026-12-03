@@ -395,6 +395,10 @@ class AdoptDocument
                 throw new MoloniException(Message::get('A request for :reference in the package has not been confirmed yet: reconcile it instead of adopting the document.', ['reference' => $reference]), FailureType::Validation);
             }
 
+            if ($type === DocumentType::Receipt) {
+                $this->assertNoUnconfirmedReceipt($locked);
+            }
+
             $this->assertOwed($locked, $targets, $reference);
             /** @var array<string, mixed> $payload */
             $payload = $attributes['payload'];
@@ -512,6 +516,36 @@ class AdoptDocument
         }
 
         return $locked;
+    }
+
+    /**
+     * No receipt of the package on the locked invoices is still without a Moloni id: its reference
+     * is local only, so the reference check misses it, and reconciling it skips receipts recorded
+     * on another row. Moloni may already have it as the receipt being adopted, and the job would
+     * then insert it again. Read with FOR UPDATE through a join, as outstandingCentsForUpdate()
+     * reads receipts, so a receipt committed while this transaction waited for the locks is seen.
+     *
+     * @param  Collection<int, InvoiceDocument>  $locked
+     */
+    private function assertNoUnconfirmedReceipt(Collection $locked): void
+    {
+        $waiting = (new InvoiceDocument)->getConnection()->table('invoice_document_links', 'l')
+            ->join('invoice_documents as r', 'r.id', '=', 'l.document_id')
+            ->whereIn('l.associated_document_id', $locked->modelKeys())
+            ->where('r.type', DocumentType::Receipt->value)
+            ->whereIn('r.status', array_map(fn (DocumentStatus $status) => $status->value, DocumentStatus::live()))
+            ->whereNull('r.document_id')
+            ->orderBy('l.associated_document_id')
+            ->lockForUpdate()
+            ->pluck('l.associated_document_id');
+
+        if ($waiting->isNotEmpty()) {
+            $invoice = $locked->firstOrFail(fn (InvoiceDocument $document) => $document->id === (int) $waiting->first());
+
+            throw new MoloniException(Message::get('A receipt of the package on :reference has not been confirmed yet: reconcile it before adopting receipts.', [
+                'reference' => $invoice->document_number ?? $invoice->reference,
+            ]), FailureType::Validation);
+        }
     }
 
     /**

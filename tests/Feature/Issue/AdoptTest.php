@@ -321,6 +321,28 @@ it('adopts a receipt with links to adopted invoices, and refuses one that settle
         ->and(InvoiceDocument::query()->where('type', DocumentType::Receipt)->count())->toBe(1);
 });
 
+it('refuses to adopt a receipt while a receipt of the package on its invoices has no Moloni id yet', function () {
+    Queue::fake();
+    adoptFake([
+        8001 => adoptInvoiceRow(),
+        8101 => adoptSettlingRow(8101, 2, [[8001, 10.0]]),
+    ]);
+    $invoice = Moloni::adopt(DocumentType::Invoice, 8001);
+    // Its response was lost: Moloni may have it as 8101, which reconciliation could not tell from an adopted one.
+    $package = Moloni::receipt(adoptOrder(), [[$invoice, 1000]], new PaymentData('card', now(), 1000));
+    $package->update(['status' => DocumentStatus::Unknown, 'insert_sent_at' => now()]);
+
+    $e = catchMoloniException(fn () => Moloni::adopt(DocumentType::Receipt, 8101));
+
+    expect($e->type)->toBe(FailureType::Validation)
+        ->and($e->getMessage())->toBe('A receipt of the package on FT/1 has not been confirmed yet: reconcile it before adopting receipts.')
+        ->and(InvoiceDocument::query()->where('type', DocumentType::Receipt)->count())->toBe(1);
+
+    $package->update(['status' => DocumentStatus::Issued, 'document_id' => 8102]);
+
+    expect(Moloni::adopt(DocumentType::Receipt, 8101)->status)->toBe(DocumentStatus::Issued);
+});
+
 it('counts an adopted credit note in what is left to credit', function () {
     adoptFake([
         8001 => adoptInvoiceRow(),
