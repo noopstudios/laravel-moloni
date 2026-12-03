@@ -289,8 +289,9 @@ it('adopts an invoice-receipt whose row was lost, then credits one of its lines'
 
     expect($adopted->status)->toBe(DocumentStatus::Issued)
         ->and($adopted->expected_total_cents)->toBe(4230)
-        ->and($adopted->payload['adopted']['creditable'] ?? null)->toBeTrue()
-        ->and($adopted->payload['adopted']['reason'] ?? null)->toBeNull();
+        // First, so a refusal shows Moloni's field that made it not creditable.
+        ->and($adopted->payload['adopted']['reason'] ?? null)->toBeNull()
+        ->and($adopted->payload['adopted']['creditable'] ?? null)->toBeTrue();
 
     // One unit of the second line (index 1): 10.00 + 2.30 VAT.
     $credit = sandboxIssued(Moloni::creditNote($adopted, [new CreditLine(1, 1)], reason: 'Teste automático do pacote'));

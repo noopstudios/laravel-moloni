@@ -316,6 +316,22 @@ it('adopts a credit note whose lines it cannot match, and then credits nothing m
         ->toThrow(InvalidArgumentException::class, 'The document FT/1 has a credit note whose lines the package does not know; credit it in Moloni.');
 });
 
+it('reissues an adopted invoice-receipt only with a payment, which it has none of', function () {
+    Queue::fake();
+    adoptFake([8001 => adoptInvoiceRow(8001, ['document_type_id' => 27, 'document_set_id' => 42, 'reconciled_value' => 47.3])]);
+    $receipt = Moloni::adopt(DocumentType::InvoiceReceipt, 8001, adoptOrder());
+
+    // Paid by nature: Moloni's reconciled value is its own payment.
+    expect($receipt->adoptionGapCents())->toBe(0)
+        ->and($receipt->due_at)->toBeNull()
+        ->and(fn () => Moloni::reissue($receipt))->toThrow(InvalidArgumentException::class, 'An invoice-receipt needs a payment.');
+
+    $new = Moloni::reissue($receipt, new PaymentData('card', now(), 12300));
+
+    expect($new->status)->toBe(DocumentStatus::Pending)
+        ->and($receipt->fresh()?->status)->toBe(DocumentStatus::Superseded);
+});
+
 it('refuses a credit note that credits more than one document', function () {
     adoptFake([8201 => adoptSettlingRow(8201, 3, [[8001, 1.0], [8002, 1.0]])]);
 
