@@ -5,6 +5,7 @@ namespace Noop\Moloni\Filament\Actions;
 use Filament\Actions\Action;
 use Filament\Forms\Components\Textarea;
 use Filament\Support\Icons\Heroicon;
+use Noop\Moloni\Actions\AdoptDocument;
 use Noop\Moloni\Enums\DocumentStatus;
 use Noop\Moloni\Enums\DocumentType;
 use Noop\Moloni\Facades\Moloni;
@@ -34,7 +35,8 @@ class ReissueDocumentAction extends Action
             ->icon(Heroicon::OutlinedDocumentDuplicate)
             ->color('warning')
             ->visible(fn (?InvoiceDocument $record): bool => self::isDocument($record, [DocumentType::Invoice, DocumentType::InvoiceReceipt], [DocumentStatus::Issued, DocumentStatus::Unknown])
-                && $record?->invoiceable_type !== null)
+                && $record?->invoiceable_type !== null
+                && ! AdoptDocument::isKnown($record))
             ->requiresConfirmation()
             ->modalHeading(__('Reissue the document'))
             ->modalDescription(fn (InvoiceDocument $record): string => $record->status === DocumentStatus::Issued

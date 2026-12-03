@@ -202,6 +202,8 @@ it('shows each action only where the manager accepts it', function () {
     $superseded = issuedInvoice(['status' => DocumentStatus::Superseded, 'document_id' => 8002]);
     // Reissued while unconfirmed: nothing of it is known in Moloni.
     $supersededUnknown = issuedInvoice(['status' => DocumentStatus::Superseded, 'document_id' => null, 'document_number' => null]);
+    // Adopted with Moloni::adoptKnown(): read-only.
+    $known = issuedInvoice(['document_id' => 8003, 'payload' => ['adopted' => ['source' => 'known', 'creditable' => false]]]);
 
     $visible = [
         'retry' => [],
@@ -212,7 +214,7 @@ it('shows each action only where the manager accepts it', function () {
         'cancel' => [$invoice, $proforma, $receipt, $superseded],
         'downloadPdf' => [$invoice, $proforma, $receipt],
     ];
-    $all = [$invoice, $unknownInvoice, $unknownReceipt, $proforma, $receipt, $pending, $superseded, $supersededUnknown];
+    $all = [$invoice, $unknownInvoice, $unknownReceipt, $proforma, $receipt, $pending, $superseded, $supersededUnknown, $known];
     $component = Livewire::test(ListInvoiceDocuments::class);
 
     foreach ($visible as $name => $documents) {
@@ -315,11 +317,11 @@ it('records one credit note when the same form is submitted twice', function () 
     expect($second->instance()->mountedActions[0]['data']['idempotency_key'] ?? null)->toMatch('/^[0-9a-f-]{36}$/');
 
     Livewire::test(ViewInvoiceDocument::class, ['record' => $document->getKey()])
-        ->callAction('creditNote', ['idempotency_key' => 'form-1'])
+        ->callAction('creditNote', ['idempotency_key' => 'form-1', 'reason' => 'Returned goods'])
         ->assertHasNoActionErrors();
     $second->set('mountedActions.0.data.idempotency_key', 'form-1')->callMountedAction();
 
-    expect(InvoiceDocument::query()->where('type', DocumentType::CreditNote)->count())->toBe(1);
+    expect(InvoiceDocument::query()->where('type', DocumentType::CreditNote)->sole()->payload['invoice']['notes'] ?? null)->toBe('Returned goods');
 });
 
 it('offers a full credit note when Moloni refuses the cancellation', function () {

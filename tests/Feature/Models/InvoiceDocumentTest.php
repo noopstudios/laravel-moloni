@@ -303,6 +303,15 @@ it('agrees with outstandingCents on which invoices are open', function () {
         ->and($open)->toBe(collect([$docs['partly paid']->id, $docs['unpaid']->id])->sort()->values()->all());
 });
 
+it('leaves invoices adopted from what the application knew out of the open ones', function () {
+    $plain = idmIssuedInvoice(1000, '2026-05-01 10:00:00');
+    $noPayload = idmIssuedInvoice(1000, '2026-05-02 10:00:00', ['payload' => null]);
+    $fromMoloni = idmIssuedInvoice(1000, '2026-05-03 10:00:00', ['payload' => ['adopted' => ['source' => 'moloni', 'creditable' => false]]]);
+    idmIssuedInvoice(1000, '2026-05-04 10:00:00', ['payload' => ['adopted' => ['source' => 'known', 'creditable' => false]]]);
+
+    expect(InvoiceDocument::openForVat('509999999')->pluck('id')->all())->toBe([$plain->id, $noPayload->id, $fromMoloni->id]);
+});
+
 it('never groups final consumers by VAT', function (string $vat) {
     idmFixtures();
 

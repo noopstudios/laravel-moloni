@@ -24,7 +24,8 @@ use Noop\Moloni\Support\Payload;
  * Moloni. The invoices are locked (ascending id) and re-read, every allocation is checked against
  * what the invoice still owes, and the pending receipt and its links are written in the same
  * transaction: a pending receipt already counts against the invoices, so a concurrent request for
- * the same money fails here.
+ * the same money fails here. Guarded on MySQL/MariaDB (InnoDB) and PostgreSQL under READ
+ * COMMITTED (its default); not inside PostgreSQL REPEATABLE READ or SERIALIZABLE host transactions.
  *
  * The locking reads can deadlock with other receipts, even on unrelated invoices (InnoDB gap
  * locks). When the package owns the outermost transaction it is retried; inside a host
@@ -314,6 +315,7 @@ class RequestReceipt
     {
         foreach ($invoices as $invoice) {
             $label = self::label($invoice);
+            AdoptDocument::assertNotKnown($invoice);
 
             if ($invoice->type !== DocumentType::Invoice || $invoice->status !== DocumentStatus::Issued || $invoice->document_id === null) {
                 throw new InvalidArgumentException(Message::get('Only issued invoices can be settled by a receipt, and :invoice is not one.', ['invoice' => $label]));

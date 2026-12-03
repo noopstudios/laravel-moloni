@@ -48,10 +48,14 @@ class RequestCreditNote
      * Returns the credit note and whether it was created by this call (false: the existing credit
      * note of the same idempotency key).
      *
+     * The reason is frozen as the credit note's notes (trimmed; empty is none). It is not part of
+     * the request an idempotency key names: a repeated call returns the credit note with the
+     * reason it was first requested with.
+     *
      * @param  array<array-key, mixed>|null  $lines  list<CreditLine>; null credits everything still creditable.
      * @return array{0: InvoiceDocument, 1: bool}
      */
-    public function __invoke(InvoiceDocument $origin, ?array $lines = null, ?string $idempotencyKey = null): array
+    public function __invoke(InvoiceDocument $origin, ?array $lines = null, ?string $idempotencyKey = null, ?string $reason = null): array
     {
         if (! $origin->exists) {
             throw new InvalidArgumentException(Message::get('Only an issued invoice or invoice-receipt can be credited.'));
@@ -62,6 +66,7 @@ class RequestCreditNote
         }
 
         $requested = $lines === null ? null : $this->requested($lines);
+        $reason = $reason !== null && trim($reason) !== '' ? trim($reason) : null;
         $operationKey = InvoiceDocument::operationKey(DocumentType::CreditNote, $origin, $idempotencyKey ?? (string) Str::ulid());
 
         if (strlen($operationKey) > self::MAX_OPERATION_KEY_LENGTH) {
@@ -87,7 +92,7 @@ class RequestCreditNote
         $connection = $origin->getConnection();
 
         try {
-            return $connection->transaction(function () use ($origin, $requested, $operationKey, $idempotencyKey, $companyId, $documentSetId) {
+            return $connection->transaction(function () use ($origin, $requested, $operationKey, $idempotencyKey, $reason, $companyId, $documentSetId) {
                 $current = $this->lockOrigin($origin, $companyId);
 
                 if ($idempotencyKey !== null) {
@@ -100,12 +105,16 @@ class RequestCreditNote
                     }
                 }
 
+                if ($this->hasUnadoptedDependants($current)) {
+                    throw new MoloniException(Message::get('Moloni has documents acting on :reference that are not adopted yet: adopt them before issuing a credit note.', ['reference' => $current->reference]), FailureType::Validation);
+                }
+
                 $frozen = $this->frozenInvoice($current);
                 $remaining = $this->remaining($current, $frozen);
                 $credited = $requested ?? $this->everything($remaining);
                 $this->assertCreditable($current, $frozen, $remaining, $credited);
 
-                $invoice = $this->creditedInvoice($frozen, $credited);
+                $invoice = $this->creditedInvoice($frozen, $credited, $reason);
                 $total = $invoice->totalCents();
                 $applied = min($total, $this->openBalance($current));
 
@@ -197,10 +206,16 @@ class RequestCreditNote
 
     /**
      * Whether anything is still creditable on the document, to show or hide the action: a plain
-     * read, without locks (it runs while a table renders), and false when it has no recorded lines.
+     * read, without locks (it runs while a table renders), and false when it has no recorded lines
+     * (or was adopted without lines the package can credit, or has a credit note whose lines it
+     * does not know), or while documents acting on its reference are not adopted.
      */
     public function hasCreditable(InvoiceDocument $origin): bool
     {
+        if ($this->hasUnadoptedDependants($origin)) {
+            return false;
+        }
+
         try {
             return $this->everything($this->remaining($origin, $this->frozenInvoice($origin), lock: false)) !== [];
         } catch (InvalidArgumentException) {
@@ -319,6 +334,10 @@ class RequestCreditNote
     {
         $current = InvoiceDocument::query()->whereKey($origin->getKey())->lockForUpdate()->first();
 
+        if ($current !== null) {
+            AdoptDocument::assertNotKnown($current);
+        }
+
         // A superseded document with a Moloni id is still valid there (a reissue cancels nothing).
         if ($current === null
             || ! in_array($current->type, [DocumentType::Invoice, DocumentType::InvoiceReceipt], true)
@@ -339,6 +358,10 @@ class RequestCreditNote
 
     private function frozenInvoice(InvoiceDocument $origin): InvoiceData
     {
+        if (($origin->payload['adopted']['creditable'] ?? null) === false) {
+            throw new InvalidArgumentException(Message::get('The document :document was adopted with lines the package cannot credit; credit it in Moloni.', ['document' => self::label($origin)]));
+        }
+
         $invoice = $origin->payload['invoice'] ?? null;
 
         if (! is_array($invoice)) {
@@ -378,6 +401,11 @@ class RequestCreditNote
             ->unique('id');
 
         foreach ($live as $credit) {
+            if (($credit->payload['credit']['unmapped'] ?? false) === true) {
+                // What it credited is unknown, so nothing on the origin can be counted as left.
+                throw new InvalidArgumentException(Message::get('The document :document has a credit note whose lines the package does not know; credit it in Moloni.', ['document' => self::label($origin)]));
+            }
+
             foreach (self::creditOf($credit)['lines'] as $line) {
                 if (isset($remaining[$line['index']])) {
                     $remaining[$line['index']] = $remaining[$line['index']]->minus(self::decimal($line['quantity']));
@@ -425,11 +453,12 @@ class RequestCreditNote
     }
 
     /**
-     * The credited lines, as the origin billed them, with the credited quantities.
+     * The credited lines, as the origin billed them, with the credited quantities, and the reason
+     * as notes (not the origin's).
      *
      * @param  array<int, BigDecimal>  $credited
      */
-    private function creditedInvoice(InvoiceData $frozen, array $credited): InvoiceData
+    private function creditedInvoice(InvoiceData $frozen, array $credited, ?string $reason): InvoiceData
     {
         $lines = [];
 
@@ -438,7 +467,7 @@ class RequestCreditNote
             $lines[] = new InvoiceLine($line->name, $quantity->toFloat(), $line->unitNetPrice, $line->taxRate, $line->exemptionReason, $line->reference, $line->productId, $line->summary);
         }
 
-        return new InvoiceData($frozen->customer, $lines, $frozen->currency);
+        return new InvoiceData($frozen->customer, $lines, $frozen->currency, notes: $reason);
     }
 
     /**
@@ -472,6 +501,26 @@ class RequestCreditNote
             ->pluck('s.id')
             ->unique()
             ->count();
+    }
+
+    /**
+     * Whether Moloni showed, when an invoice or invoice-receipt with the origin's reference was
+     * adopted, documents acting on it that the package still has no row of. Their kinds were not
+     * recorded, and any of them can make the credit note wrong: an unadopted credit note may carry
+     * the next "/NC{n}" reference, so the job would take it for this one, and an unadopted receipt
+     * leaves the open balance, and so the claim, too high. Every document with the reference is
+     * checked, as creditNotesSharingReference() counts them: a reissue keeps the reference but not
+     * the adoption snapshot. A plain read: adopting a dependant locks the document it acts on first,
+     * so an older snapshot can only refuse a credit note that could go ahead, never the reverse.
+     */
+    private function hasUnadoptedDependants(InvoiceDocument $origin): bool
+    {
+        return InvoiceDocument::query()
+            ->where('company_id', $origin->company_id)
+            ->where('reference', $origin->reference)
+            ->whereIn('type', [DocumentType::Invoice, DocumentType::InvoiceReceipt])
+            ->get()
+            ->contains(fn (InvoiceDocument $document) => $document->unadoptedDependantIds() !== []);
     }
 
     /**

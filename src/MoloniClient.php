@@ -4,11 +4,14 @@ namespace Noop\Moloni;
 
 use Brick\Math\BigDecimal;
 use Brick\Math\RoundingMode;
+use Illuminate\Http\Client\StrayRequestException;
+use Illuminate\Support\Facades\Http;
 use Noop\Moloni\Enums\DocumentType;
 use Noop\Moloni\Enums\FailureType;
 use Noop\Moloni\Exceptions\MoloniException;
 use Noop\Moloni\Http\MoloniConnector;
 use Noop\Moloni\Support\Message;
+use Throwable;
 
 /**
  * Moloni's document endpoints.
@@ -20,6 +23,18 @@ class MoloniClient
 
     /** Moloni's document_type_id of a credit note. */
     public const CREDIT_NOTE_TYPE_ID = 3;
+
+    /** Where Moloni serves a document's PDF; only the signed `h` of its PDF link is taken from Moloni. */
+    public const PDF_DOWNLOAD_URL = 'https://www.moloni.pt/downloads/index.php';
+
+    /** The only host a PDF link from Moloni may point to. */
+    private const PDF_LINK_HOST = 'www.moloni.pt';
+
+    /**
+     * Bytes; a larger PDF is refused. A Content-Length above it is refused before the body is
+     * read; without one, the body is still read whole before its size is checked.
+     */
+    public const MAX_PDF_BYTES = 25 * 1024 * 1024;
 
     public function __construct(private readonly MoloniConnector $connector) {}
 
@@ -104,6 +119,97 @@ class MoloniClient
         }
 
         return $url;
+    }
+
+    /**
+     * The bytes of the document's PDF, as Moloni signs it. The link getPDFLink returns opens an HTML
+     * download page, which links to the PDF itself on PDF_DOWNLOAD_URL with the same signed `h`
+     * (sandbox). Only `h` is taken from the link, after the link is checked to be Moloni's: the
+     * request never goes to a host the response names, carries no access token and follows no
+     * redirect.
+     *
+     * `h` is a bearer token valid for 90 days, so no exception thrown here carries the URL, the
+     * token or the response: the HTTP client's exceptions are dropped. The HTTP client's own events
+     * (RequestSending, ResponseReceived) and whatever records them (Telescope, Pulse, Nightwatch)
+     * still see the full URL.
+     *
+     * Only a 200 whose body starts with "%PDF-" (and whose Content-Type, when sent, names a PDF) is
+     * accepted. Another 200, a redirect, a 5xx, a 408/425/429 or a failed connection is Transient;
+     * any other 4xx, a link that is not Moloni's, or a PDF above MAX_PDF_BYTES is Validation.
+     */
+    public function pdf(int $documentId): string
+    {
+        $query = [
+            'action' => 'getDownload',
+            'h' => $this->pdfToken($this->pdfLink($documentId), $documentId),
+            'd' => $documentId,
+            'e' => '',
+            'i' => 1,
+        ];
+
+        try {
+            $response = Http::timeout(MoloniConnector::seconds(config('moloni.timeout'), MoloniConnector::MAX_TIMEOUT))
+                ->connectTimeout(MoloniConnector::seconds(config('moloni.connect_timeout'), MoloniConnector::MAX_CONNECT_TIMEOUT))
+                ->withoutRedirecting()
+                ->get(self::PDF_DOWNLOAD_URL, $query);
+        } catch (StrayRequestException) {
+            // Laravel's message embeds the full URL, whose query string carries the signed token.
+            throw new StrayRequestException(self::PDF_DOWNLOAD_URL);
+        } catch (Throwable) {
+            // Dropped on purpose: its message can contain the URL with the token.
+            throw new MoloniException(Message::get('Could not download the PDF of the document :id from Moloni.', ['id' => $documentId]), FailureType::Transient);
+        }
+
+        if ($response->clientError() && ! in_array($response->status(), [408, 425, 429], true)) {
+            throw new MoloniException(Message::get('Moloni refused the PDF of the document :id.', ['id' => $documentId]), FailureType::Validation);
+        }
+
+        $tooLarge = fn () => new MoloniException(Message::get('The PDF of the document :id is larger than the package accepts.', ['id' => $documentId]), FailureType::Validation);
+        $length = $response->header('Content-Length');
+
+        if (is_numeric($length) && (int) $length > self::MAX_PDF_BYTES) {
+            throw $tooLarge();
+        }
+
+        $body = $response->body();
+
+        if (strlen($body) > self::MAX_PDF_BYTES) {
+            throw $tooLarge();
+        }
+
+        $type = strtolower($response->header('Content-Type'));
+
+        // The body is never quoted: the HTML download page links to the PDF with the token.
+        if ($response->status() !== 200 || ! str_starts_with($body, '%PDF-') || ($type !== '' && ! str_contains($type, 'pdf'))) {
+            throw new MoloniException(Message::get('Moloni did not return the PDF of the document :id.', ['id' => $documentId]), FailureType::Transient);
+        }
+
+        return $body;
+    }
+
+    /**
+     * The signed `h` of a PDF link, when the link is Moloni's own: https on PDF_LINK_HOST, without
+     * credentials or a port.
+     */
+    private function pdfToken(string $url, int $documentId): string
+    {
+        $parts = parse_url($url);
+        $query = [];
+
+        if (is_array($parts)) {
+            parse_str($parts['query'] ?? '', $query);
+        }
+
+        if (! is_array($parts)
+            || ($parts['scheme'] ?? null) !== 'https'
+            || ($parts['host'] ?? null) !== self::PDF_LINK_HOST
+            || isset($parts['user']) || isset($parts['pass']) || isset($parts['port'])
+            || ! is_string($query['h'] ?? null)
+            || preg_match('/\A[A-Za-z0-9._-]+\z/', $query['h']) !== 1) {
+            throw new MoloniException(Message::get('Moloni returned an unexpected PDF link for the document :id.', ['id' => $documentId]), FailureType::Validation);
+        }
+
+        return $query['h'];
     }
 
     /**

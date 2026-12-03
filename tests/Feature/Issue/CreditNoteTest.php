@@ -324,7 +324,7 @@ it('claims nothing of a fully paid invoice', function () {
     Moloni::creditNote($origin, [new CreditLine(0, 1)]);
 
     expect(moloniRequests('creditNotes/insert')[0]['associated_documents'])->toBe([['associated_id' => 8001, 'value' => 0.0]])
-        ->and(InvoiceDocumentLink::where('associated_document_id', $origin->id)->sum('amount_cents'))->toBe(4920);
+        ->and((int) InvoiceDocumentLink::where('associated_document_id', $origin->id)->sum('amount_cents'))->toBe(4920);
 });
 
 it('limits a second credit note by what the first one claimed', function () {
@@ -363,6 +363,34 @@ it('returns the same credit note for the same key and refuses other lines with i
         ->toThrow(InvalidArgumentException::class);
     Queue::assertPushed(IssueDocument::class, 2);
     Http::assertNothingSent();
+});
+
+it('sends the reason as the notes of the credit note, and no notes without one', function () {
+    cnFake(12.3);
+    $origin = cnOrigin();
+
+    $credit = Moloni::creditNote($origin, [new CreditLine(0, 1)], null, "  Returned goods\n");
+    Moloni::creditNote($origin, [new CreditLine(0, 1)], null, '   ');
+
+    $inserts = moloniRequests('creditNotes/insert');
+    expect($inserts)->toHaveCount(2)
+        ->and($inserts[0]['notes'])->toBe('Returned goods')
+        ->and($inserts[1]->data())->not->toHaveKey('notes')
+        ->and($credit->fresh()?->payload['invoice']['notes'] ?? null)->toBe('Returned goods');
+});
+
+it('returns the first credit note for its key whatever reason comes with it again', function () {
+    Http::fake();
+    $origin = cnOrigin();
+    Queue::fake();
+
+    $first = Moloni::creditNote($origin, null, 'refund-4', 'Returned goods');
+    $again = Moloni::creditNote($origin, null, 'refund-4', 'Another reason');
+
+    expect($again->is($first))->toBeTrue()
+        ->and($again->payload['invoice']['notes'] ?? null)->toBe('Returned goods')
+        ->and(InvoiceDocument::where('type', DocumentType::CreditNote)->count())->toBe(1);
+    Queue::assertPushed(IssueDocument::class, 1);
 });
 
 it('sends a failed credit note again when it is requested again with its key', function () {

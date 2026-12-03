@@ -4,6 +4,7 @@ namespace Noop\Moloni\Filament\Actions;
 
 use Filament\Actions\Action;
 use Filament\Forms\Components\Hidden;
+use Filament\Forms\Components\Textarea;
 use Filament\Support\Icons\Heroicon;
 use Illuminate\Support\Str;
 use Noop\Moloni\Actions\RequestCreditNote;
@@ -14,7 +15,8 @@ use Noop\Moloni\Models\InvoiceDocument;
 
 /**
  * A credit note for everything still creditable on an issued invoice or invoice-receipt, or on one
- * superseded by a reissue that is still valid in Moloni (Moloni::creditNote()). The key generated when the form opens makes a double submit return
+ * superseded by a reissue that is still valid in Moloni (Moloni::creditNote()), with an optional
+ * reason sent as its notes. The key generated when the form opens makes a double submit return
  * the same credit note.
  */
 class CreditNoteAction extends Action
@@ -46,10 +48,12 @@ class CreditNoteAction extends Action
                 Hidden::make('idempotency_key')
                     ->default(fn (): string => (string) Str::uuid())
                     ->required(),
+                Textarea::make('reason')
+                    ->label(__('Reason for the credit note')),
             ])
             ->successNotificationTitle(__('A credit note was requested for this document.'))
             ->action(fn (InvoiceDocument $record, array $data) => $this->callMoloni(
-                fn () => Moloni::creditNote($record, null, (string) $data['idempotency_key']),
+                fn () => Moloni::creditNote($record, null, (string) $data['idempotency_key'], is_string($data['reason'] ?? null) ? $data['reason'] : null),
             ));
     }
 }

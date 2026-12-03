@@ -215,6 +215,54 @@ class InvoiceDocument extends Model
     }
 
     /**
+     * For a host's import report: how much more Moloni showed settled on an adopted document, when
+     * it was adopted, than the live receipts and credit notes the package links to it now. Non-zero
+     * means receipts or credit notes of it were not adopted (or were cancelled in Moloni since).
+     * Moloni's figure is a snapshot taken at adoption: documents issued later through the package
+     * settle more here and make the gap smaller, even negative. An invoice-receipt counts its own
+     * payment as settled, as Moloni does. Zero for documents not adopted from Moloni, receipts and
+     * credit notes. A plain read.
+     *
+     * It misses credit notes Moloni associates with a value of 0 (every credit note on an
+     * invoice-receipt or on a paid invoice): unadoptedDependantIds() lists those too.
+     */
+    public function adoptionGapCents(): int
+    {
+        $reconciled = $this->payload['adopted']['reconciled_cents'] ?? null;
+
+        if (! is_int($reconciled) || ! in_array($this->type, [DocumentType::Invoice, DocumentType::InvoiceReceipt], true)) {
+            return 0;
+        }
+
+        $settled = (int) self::settledCentsQuery($this->getConnection()->query())
+            ->where('l.associated_document_id', $this->getKey())
+            ->value('settled');
+
+        return $reconciled - $settled - ($this->type === DocumentType::InvoiceReceipt ? $this->expected_total_cents : 0);
+    }
+
+    /**
+     * For a host's import report: the Moloni ids of the documents Moloni showed acting on an adopted
+     * document (receipts, credit notes, conversions), when it was adopted, that the package has no
+     * row of in the same company. A snapshot taken at adoption, as adoptionGapCents() is; empty for
+     * documents not adopted from Moloni. A plain read.
+     *
+     * @return list<int>
+     */
+    public function unadoptedDependantIds(): array
+    {
+        $ids = $this->payload['adopted']['reverse_document_ids'] ?? null;
+
+        if (! is_array($ids) || $ids === []) {
+            return [];
+        }
+
+        $known = self::query()->where('company_id', $this->company_id)->whereIn('document_id', $ids)->pluck('document_id')->all();
+
+        return array_values(array_diff(array_map(intval(...), $ids), $known));
+    }
+
+    /**
      * What each invoice still owes, for code that allocates against invoices (receipts, and credit
      * notes when they come): call it inside the transaction that locked the invoices with
      * lockForUpdate(), in ascending id order. The live settling links and their documents are read
@@ -222,11 +270,11 @@ class InvoiceDocument extends Model
      * read sees what other transactions committed while this one waited for the invoice locks; a
      * plain read would see the snapshot MySQL's REPEATABLE READ took at the transaction's first read.
      *
-     * The rows read (other live receipts' links and documents) stay X-locked, and the ranges read
-     * gap-locked, until the caller's transaction ends: keep that transaction short, with no HTTP
-     * and no long work inside it. Concurrent allocations are guarded on MySQL/MariaDB (InnoDB);
-     * under PostgreSQL REPEATABLE READ or SERIALIZABLE host transactions the guard is not
-     * guaranteed.
+     * The rows read (other live receipts' links and documents) stay X-locked, and on InnoDB the
+     * ranges read gap-locked, until the caller's transaction ends: keep that transaction short,
+     * with no HTTP and no long work inside it. Concurrent allocations are guarded on MySQL/MariaDB
+     * (InnoDB) and PostgreSQL under READ COMMITTED (its default); not inside PostgreSQL REPEATABLE
+     * READ or SERIALIZABLE host transactions.
      *
      * @param  iterable<self>  $invoices  Locked invoices.
      * @return array<int, int> Invoice id => cents still owed, never below zero; zero for other types.
@@ -266,7 +314,8 @@ class InvoiceDocument extends Model
 
     /**
      * Issued invoices of a VAT number that still owe something, oldest first. Final consumers
-     * are never grouped by VAT, so their VAT matches nothing.
+     * are never grouped by VAT, so their VAT matches nothing. Invoices adopted with
+     * Moloni::adoptKnown() are left out: the package records no receipts for them.
      *
      * @param  Builder<self>  $query
      */
@@ -285,6 +334,9 @@ class InvoiceDocument extends Model
             ->where($query->qualifyColumn('type'), DocumentType::Invoice)
             ->where($query->qualifyColumn('status'), DocumentStatus::Issued)
             ->where($query->qualifyColumn('customer_vat'), $vat)
+            ->where(fn (Builder $known) => $known
+                ->whereNull($query->qualifyColumn('payload').'->adopted->source')
+                ->orWhere($query->qualifyColumn('payload').'->adopted->source', '!=', 'known'))
             ->where($query->qualifyColumn('expected_total_cents'), '>', fn (QueryBuilder $settled) => self::settledCentsQuery($settled)
                 ->whereColumn('l.associated_document_id', $query->qualifyColumn('id')))
             ->orderBy($query->qualifyColumn('issued_at'))
