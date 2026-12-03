@@ -259,6 +259,7 @@
     "The document :document that :reference settles or credits is not an issued invoice (or, for a credit note, invoice-receipt) of its company in the package.": "O documento :document que :reference liquida ou credita não é uma fatura (ou, numa nota de crédito, fatura-recibo) emitida da sua empresa no pacote.",
     "The document :document was adopted from what the application knew, not read from Moloni: the package cannot act on it.": "O documento :document foi adotado com os dados da aplicação, sem ser lido no Moloni: o pacote não pode agir sobre ele.",
     ":reference was adopted from what the application knew, so it can only settle or credit documents adopted the same way, and :document was not.": ":reference foi adotado com os dados da aplicação, por isso só pode liquidar ou creditar documentos adotados da mesma forma, e :document não foi.",
+    "Moloni has documents acting on :reference that are not adopted yet: adopt them before issuing a credit note.": "O Moloni tem documentos sobre :reference que ainda não foram adotados: adote-os antes de emitir uma nota de crédito.",
     "The document :document was adopted with lines the package cannot credit; credit it in Moloni.": "O documento :document foi adotado com linhas que o pacote não consegue creditar; credite-o no Moloni.",
     "The invoiceable of an adopted document must be a saved model.": "A origem de um documento adotado tem de ser um modelo guardado.",
     "The total of a known document cannot be negative.": "O total de um documento conhecido não pode ser negativo."

@@ -105,6 +105,10 @@ class RequestCreditNote
                     }
                 }
 
+                if ($this->hasUnadoptedDependants($current)) {
+                    throw new MoloniException(Message::get('Moloni has documents acting on :reference that are not adopted yet: adopt them before issuing a credit note.', ['reference' => $current->reference]), FailureType::Validation);
+                }
+
                 $frozen = $this->frozenInvoice($current);
                 $remaining = $this->remaining($current, $frozen);
                 $credited = $requested ?? $this->everything($remaining);
@@ -204,10 +208,14 @@ class RequestCreditNote
      * Whether anything is still creditable on the document, to show or hide the action: a plain
      * read, without locks (it runs while a table renders), and false when it has no recorded lines
      * (or was adopted without lines the package can credit, or has a credit note whose lines it
-     * does not know).
+     * does not know), or while documents acting on its reference are not adopted.
      */
     public function hasCreditable(InvoiceDocument $origin): bool
     {
+        if ($this->hasUnadoptedDependants($origin)) {
+            return false;
+        }
+
         try {
             return $this->everything($this->remaining($origin, $this->frozenInvoice($origin), lock: false)) !== [];
         } catch (InvalidArgumentException) {
@@ -493,6 +501,26 @@ class RequestCreditNote
             ->pluck('s.id')
             ->unique()
             ->count();
+    }
+
+    /**
+     * Whether Moloni showed, when an invoice or invoice-receipt with the origin's reference was
+     * adopted, documents acting on it that the package still has no row of. Their kinds were not
+     * recorded, and any of them can make the credit note wrong: an unadopted credit note may carry
+     * the next "/NC{n}" reference, so the job would take it for this one, and an unadopted receipt
+     * leaves the open balance, and so the claim, too high. Every document with the reference is
+     * checked, as creditNotesSharingReference() counts them: a reissue keeps the reference but not
+     * the adoption snapshot. A plain read: adopting a dependant locks the document it acts on first,
+     * so an older snapshot can only refuse a credit note that could go ahead, never the reverse.
+     */
+    private function hasUnadoptedDependants(InvoiceDocument $origin): bool
+    {
+        return InvoiceDocument::query()
+            ->where('company_id', $origin->company_id)
+            ->where('reference', $origin->reference)
+            ->whereIn('type', [DocumentType::Invoice, DocumentType::InvoiceReceipt])
+            ->get()
+            ->contains(fn (InvoiceDocument $document) => $document->unadoptedDependantIds() !== []);
     }
 
     /**

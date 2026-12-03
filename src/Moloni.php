@@ -254,7 +254,7 @@ class Moloni
      * @param  list<CreditLine>|null  $lines
      *
      * @throws InvalidArgumentException When the document or the lines cannot be credited.
-     * @throws MoloniException When the settings cannot issue a credit note (Validation).
+     * @throws MoloniException When the settings cannot issue a credit note, or documents Moloni showed acting on an adopted document with its reference are not adopted yet (Validation).
      */
     public function creditNote(InvoiceDocument $document, ?array $lines = null, ?string $idempotencyKey = null, ?string $reason = null): InvoiceDocument
     {

@@ -14,6 +14,7 @@ use Noop\Moloni\Enums\DocumentType;
 use Noop\Moloni\Enums\FailureType;
 use Noop\Moloni\Events\DocumentFailed;
 use Noop\Moloni\Events\DocumentIssued;
+use Noop\Moloni\Exceptions\MoloniException;
 use Noop\Moloni\Facades\Moloni;
 use Noop\Moloni\Models\InvoiceDocument;
 use Noop\Moloni\Models\InvoiceDocumentLink;
@@ -392,6 +393,46 @@ it('adopts a credit note an invoice-receipt associates with 0, and lists it as u
         ->and($receipt->unadoptedDependantIds())->toBe([])
         ->and(fn () => Moloni::creditNote($receipt, [new CreditLine(1, 2)]))
         ->toThrow(InvalidArgumentException::class, 'Line 1 of FR/1 can be credited by at most 1 more.');
+});
+
+it('refuses a credit note on a reference whose adopted documents Moloni showed unadopted documents acting on', function () {
+    adoptFake([
+        8001 => adoptInvoiceRow(8001, ['reconciled_value' => 20.0, 'reverse_associated_documents' => [
+            ['document_id' => 8201, 'value' => 20.0],
+            // Cancelled: it can never be adopted, and acts on nothing.
+            ['document_id' => 8202, 'value' => 5.0, 'reverse_associated_document' => ['document_id' => 8202, 'document_type_id' => 3, 'status' => 2]],
+        ]]),
+        // Numbered by the package before its rows were lost: a new credit note would be numbered NC1 too.
+        8201 => adoptSettlingRow(8201, 3, [[8001, 20.0]], ['our_reference' => '#LEGACY-8001/NC1', 'products' => [['related_id' => 80012, 'qty' => 2, 'name' => 'Consulting', 'price' => 8.13008]]]),
+    ], creditTotal: 10.0);
+    $order = adoptOrder();
+    $invoice = Moloni::adopt(DocumentType::Invoice, 8001, $order);
+    // A reissue keeps the reference, and its credit notes are numbered across the documents sharing it.
+    $invoice->update(['status' => DocumentStatus::Superseded]);
+    $reissued = InvoiceDocument::factory()->issued()->create([
+        'invoiceable_type' => $order->getMorphClass(),
+        'invoiceable_id' => $order->id,
+        'company_id' => 5,
+        'reference' => '#LEGACY-8001',
+        'payload' => ['invoice' => $invoice->payload['invoice'] ?? null],
+    ]);
+
+    $refused = array_map(fn (InvoiceDocument $origin) => catchMoloniException(fn () => Moloni::creditNote($origin, [new CreditLine(0, 1)])), [$invoice, $reissued]);
+
+    expect(array_map(fn (MoloniException $e) => [$e->type, $e->getMessage()], $refused))->toBe(array_fill(0, 2, [
+        FailureType::Validation,
+        'Moloni has documents acting on #LEGACY-8001 that are not adopted yet: adopt them before issuing a credit note.',
+    ]))
+        ->and(app(RequestCreditNote::class)->hasCreditable($invoice))->toBeFalse()
+        ->and(app(RequestCreditNote::class)->hasCreditable($reissued))->toBeFalse()
+        ->and(InvoiceDocument::query()->where('type', DocumentType::CreditNote)->exists())->toBeFalse();
+
+    Moloni::adopt(DocumentType::CreditNote, 8201);
+    $credit = Moloni::creditNote($invoice, [new CreditLine(0, 1)]);
+
+    expect($credit->reference)->toBe('#LEGACY-8001/NC2')
+        ->and(app(RequestCreditNote::class)->hasCreditable($reissued))->toBeTrue()
+        ->and(moloniRequests('creditNotes/insert'))->toHaveCount(1);
 });
 
 it('adopts a credit note whose lines it cannot match, and then credits nothing more on its origin', function () {

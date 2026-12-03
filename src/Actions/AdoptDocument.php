@@ -754,6 +754,8 @@ class AdoptDocument
 
     /**
      * The ids of the documents acting on this one in Moloni (receipts, credit notes, conversions).
+     * One shown as not closed (a draft, or cancelled) is left out: it can never be adopted, and it
+     * would stop credit notes on this one for good. One whose status cannot be read is kept.
      *
      * @param  array<string, mixed>  $row
      * @return list<int>
@@ -768,7 +770,8 @@ class AdoptDocument
 
         return array_values(array_map(fn (mixed $entry) => (int) $entry['document_id'], array_filter(
             $entries,
-            fn (mixed $entry) => is_array($entry) && is_numeric($entry['document_id'] ?? null),
+            fn (mixed $entry) => is_array($entry) && is_numeric($entry['document_id'] ?? null)
+                && ! (is_numeric($entry['reverse_associated_document']['status'] ?? null) && (int) $entry['reverse_associated_document']['status'] !== 1),
         )));
     }
 
