@@ -274,6 +274,38 @@ it('cancels a fresh document or reports why Moloni refused', function () {
         ->and((int) app(MoloniClient::class)->document((int) $document->document_id)['status'])->toBe(2);
 });
 
+it('adopts an invoice-receipt whose row was lost, then credits one of its lines', function () {
+    $client = app(MoloniClient::class);
+    $lines = array_slice(sandboxInvoice()->lines, 0, 2);
+    Order::$invoiceDataUsing = fn () => new InvoiceData(sandboxInvoice()->customer, $lines);
+    $order = sandboxOrder();
+    // 3 × 8.13008 and 1 × 10.00, both at 23%: 30.00 + 12.30.
+    $issued = sandboxIssued(Moloni::invoiceReceipt($order, sandboxPayment(4230)));
+    $documentId = (int) $issued->document_id;
+
+    // Only the local row goes: the document stays in Moloni.
+    $issued->delete();
+    $adopted = Moloni::adopt(DocumentType::InvoiceReceipt, $documentId, $order);
+
+    expect($adopted->status)->toBe(DocumentStatus::Issued)
+        ->and($adopted->expected_total_cents)->toBe(4230)
+        ->and($adopted->payload['adopted']['creditable'] ?? null)->toBeTrue()
+        ->and($adopted->payload['adopted']['reason'] ?? null)->toBeNull();
+
+    // One unit of the second line (index 1): 10.00 + 2.30 VAT.
+    $credit = sandboxIssued(Moloni::creditNote($adopted, [new CreditLine(1, 1)], reason: 'Teste automático do pacote'));
+    $row = $client->document((int) $credit->document_id);
+
+    expect(MoloniClient::cents($row['net_value']))->toBe(1230)
+        ->and((int) $row['products'][0]['related_id'])->toBe((int) $client->document($documentId)['products'][1]['document_product_id']);
+});
+
+it('downloads the PDF of an issued document', function () {
+    $document = sandboxIssued(Moloni::invoiceReceipt(sandboxOrder(), sandboxPayment(4730)));
+
+    expect(Moloni::pdfBytes($document))->toStartWith('%PDF-');
+});
+
 it('fails a receipt and a credit note on a document cancelled in Moloni', function () {
     $client = app(MoloniClient::class);
     $invoice = sandboxIssued(Moloni::invoice(sandboxOrder()));
