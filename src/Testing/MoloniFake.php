@@ -149,6 +149,11 @@ class MoloniFake extends Moloni
         return 'https://moloni.fake/documents/'.$document->document_id.'.pdf';
     }
 
+    public function pdfBytes(InvoiceDocument $document): string
+    {
+        return "%PDF-1.4\n% Moloni::fake() document {$document->document_id}\n%%EOF\n";
+    }
+
     /**
      * Where the real manager queues the issuing job: issues the row here instead.
      */

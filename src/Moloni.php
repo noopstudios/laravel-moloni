@@ -718,6 +718,23 @@ class Moloni
      */
     public function pdfLink(InvoiceDocument $document): string
     {
+        return $this->client->pdfLink($this->pdfDocumentId($document));
+    }
+
+    /**
+     * The bytes of the document's PDF, downloaded from Moloni every time (see MoloniClient::pdf()),
+     * for an application that stores or sends the PDF itself.
+     */
+    public function pdfBytes(InvoiceDocument $document): string
+    {
+        return $this->client->pdf($this->pdfDocumentId($document));
+    }
+
+    /**
+     * The Moloni id of a document whose PDF can be asked for: issued, in the configured company.
+     */
+    private function pdfDocumentId(InvoiceDocument $document): int
+    {
         if ($document->status !== DocumentStatus::Issued || $document->document_id === null) {
             throw new MoloniException(__('The document :reference has not been issued in Moloni.', ['reference' => $document->reference]), FailureType::Validation);
         }
@@ -727,7 +744,7 @@ class Moloni
             throw new MoloniException(__('The document :document was issued for another Moloni company.', ['document' => $document->document_number ?? $document->reference]), FailureType::Validation);
         }
 
-        return $this->client->pdfLink($document->document_id);
+        return $document->document_id;
     }
 
     private function request(DocumentType $type, Invoiceable $invoiceable, ?PaymentData $payment, int $dueInDays): InvoiceDocument

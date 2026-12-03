@@ -22,6 +22,7 @@ use Noop\Moloni\Testing\MoloniFake;
  * @method static void retry(InvoiceDocument $document)
  * @method static void reconcile(InvoiceDocument $document)
  * @method static string pdfLink(InvoiceDocument $document)
+ * @method static string pdfBytes(InvoiceDocument $document)
  *
  * @see \Noop\Moloni\Moloni
  */

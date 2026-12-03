@@ -228,5 +228,10 @@
     "Moloni rejected the request to :endpoint.": "O Moloni rejeitou o pedido para :endpoint.",
     "Moloni confirmed the :type without returning its id.": "O Moloni confirmou o documento (:type) sem devolver o seu id.",
     "Moloni has no document :id.": "O Moloni não tem o documento :id.",
-    "Moloni has no PDF for the document :id; it may be a draft or not exist.": "O Moloni não tem PDF para o documento :id; pode ser um rascunho ou não existir."
+    "Moloni has no PDF for the document :id; it may be a draft or not exist.": "O Moloni não tem PDF para o documento :id; pode ser um rascunho ou não existir.",
+    "Moloni returned an unexpected PDF link for the document :id.": "O Moloni devolveu uma ligação inesperada para o PDF do documento :id.",
+    "Could not download the PDF of the document :id from Moloni.": "Não foi possível transferir do Moloni o PDF do documento :id.",
+    "Moloni refused the PDF of the document :id.": "O Moloni recusou o PDF do documento :id.",
+    "The PDF of the document :id is larger than the package accepts.": "O PDF do documento :id é maior do que o pacote aceita.",
+    "Moloni did not return the PDF of the document :id.": "O Moloni não devolveu o PDF do documento :id."
 }
