@@ -26,7 +26,9 @@ use PHPUnit\Framework\Assert;
  *
  * adopt() and adoptKnown() are the real ones: adoptKnown() needs nothing, adopt() still reads
  * documents/getOne (and grant/) through Laravel's HTTP client, for company 1, so a test fakes
- * those with Http::fake() and sets credentials in config. Fake ids never collide with adopted ones.
+ * those with Http::fake() and sets credentials in config. A fake issue skips the ids already
+ * adopted in its company, so only documents faked after an adoption are sure not to collide with
+ * it: adopting an id the fake already issued finds that row.
  */
 class MoloniFake extends Moloni
 {

@@ -950,8 +950,6 @@ class Moloni
 
     private function assertConvertible(InvoiceDocument $proforma): void
     {
-        AdoptDocument::assertNotKnown($proforma);
-
         if ($proforma->type !== DocumentType::Proforma || $proforma->status !== DocumentStatus::Issued || $proforma->document_id === null) {
             throw new MoloniException(__('Only an issued pro-forma can be converted.'), FailureType::Validation);
         }
