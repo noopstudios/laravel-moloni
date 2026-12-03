@@ -4,6 +4,21 @@ All notable changes to this package are documented here. The format follows [Kee
 
 ## Unreleased
 
+Proposed as 0.2.0: `Moloni::creditNote()` gains a parameter, so a subclass overriding it must follow.
+
+### Added
+
+- `Moloni::adopt(DocumentType $type, int $documentId, ?Model $invoiceable = null)`: records an invoice, invoice-receipt, receipt or credit note that already exists in Moloni as `issued`, without issuing it. Idempotent by (`company_id`, `document_id`). It reads `documents/getOne` and rebuilds the lines in Moloni's order (for later credit notes), the Moloni customer, and the links of receipts and credit notes to documents adopted before them. Documents the package cannot credit safely (discounts, withholding, another currency, several taxes per line, unrecognised credit-note lines) are adopted without crediting. It fires no event and queues nothing.
+- `Moloni::adoptKnown(KnownDocument $known, ?Model $invoiceable = null)`: the same without calling Moloni, for environments where the documents do not exist; such rows are read-only for every flow that calls Moloni.
+- `InvoiceDocument::adoptionGapCents()`: what Moloni showed settled at adoption less the local links, for import reports.
+- `Moloni::pdfBytes(InvoiceDocument $document)`: the signed PDF's bytes, downloaded from Moloni's fixed download address (no redirects, 25 MB cap, the signed link never in an exception).
+- `Moloni::creditNote(..., ?string $reason = null)`: a reason sent as the credit note's notes; the Filament credit-note action has an optional "Reason" field.
+- PostgreSQL support under `READ COMMITTED`: the suite runs on PostgreSQL (`MOLONI_TEST_DB=pgsql`) and the concurrency tests on MySQL and PostgreSQL, in CI too.
+
+### Changed
+
+- Concurrency tests renamed: `LockingTest`, `ReceiptConcurrencyTest`, `CreditNoteConcurrencyTest`.
+
 ## 0.1.2 - 2026-11-21
 
 ### Changed
@@ -45,5 +60,5 @@ The sandbox suite (`vendor/bin/pest --group=sandbox`) checks the package against
 #### Requirements
 
 - PHP `^8.3`, Laravel `^13.0`, spatie/laravel-settings `^3.0`; Filament `^5.0` only for the panel (optional).
-- MySQL/MariaDB. Concurrent receipts and credit notes rely on InnoDB locking; PostgreSQL under `REPEATABLE READ` or `SERIALIZABLE` host transactions is not supported for receipts.
+- MySQL/MariaDB. Concurrent receipts and credit notes rely on InnoDB locking; PostgreSQL under `REPEATABLE READ` or `SERIALIZABLE` host transactions is not supported for receipts (PostgreSQL under `READ COMMITTED` is supported since the next release).
 - Licence: MIT.

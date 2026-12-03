@@ -23,7 +23,7 @@ Pede-se um documento (fatura, fatura-recibo, fatura pró-forma, recibo, nota de 
 | spatie/laravel-settings | `^3.0` |
 | Filament (opcional, só para o painel) | `^5.0` |
 
-Bases de dados: **MySQL/MariaDB** (InnoDB). Os testes do pacote usam SQLite. Os recibos e as notas de crédito concorrentes dependem dos bloqueios de linha do InnoDB (`SELECT … FOR UPDATE`); em **PostgreSQL** sob transações do anfitrião em `REPEATABLE READ` ou `SERIALIZABLE` essa proteção não é garantida, pelo que não é suportado para recibos.
+Bases de dados: **MySQL/MariaDB** (InnoDB) e **PostgreSQL** em `READ COMMITTED` (o nível por omissão). Os recibos e as notas de crédito concorrentes dependem dos bloqueios de linha (`SELECT … FOR UPDATE`); em PostgreSQL sob transações do anfitrião em `REPEATABLE READ` ou `SERIALIZABLE` essa proteção não é garantida. Os testes do pacote correm em SQLite e, no CI, também em PostgreSQL, com os testes de concorrência em MySQL e PostgreSQL.
 
 Fora da base de dados, são precisos uma fila `database` e uma cache partilhada com locks atómicos (ver [Fila e infraestrutura](#fila-e-infraestrutura)).
 
@@ -310,6 +310,12 @@ $credit = Moloni::creditNote(
 );
 ```
 
+Um motivo opcional (`reason:`) vai para as observações da nota de crédito no Moloni. Não faz parte da identidade do pedido: repetir a mesma chave com outro motivo devolve a primeira nota de crédito.
+
+```php
+$credit = Moloni::creditNote($invoice, idempotencyKey: 'refund-5523', reason: 'Devolução do serviço não prestado');
+```
+
 Passe sempre uma chave de idempotência quando a nota de crédito reage a um evento (um reembolso, um webhook): repetir a chamada com a mesma chave e as mesmas linhas devolve a mesma nota de crédito; outras linhas sob essa chave são recusadas (`InvalidArgumentException`). Sem chave, cada chamada regista uma nota de crédito nova. A nota de crédito abate no máximo o saldo em aberto do documento (uma fatura por pagar passa a dever menos; uma já paga não é afetada).
 
 ### Anular (cancelar no Moloni)
@@ -363,6 +369,45 @@ $url = Moloni::pdfLink($document);
 ```
 
 A ligação é pedida ao Moloni de cada vez que se chama e **nunca é guardada** (as ligações do Moloni expiram). Só funciona para documentos `issued`.
+
+### O PDF (bytes)
+
+```php
+$pdf = Moloni::pdfBytes($document);   // string que começa por "%PDF-"
+```
+
+O PDF assinado, para anexar a um email ou enviar a uma plataforma de faturação eletrónica. O pacote pede a ligação ao Moloni e descarrega o PDF de `https://www.moloni.pt/downloads/index.php` (endereço fixo; uma ligação para outro servidor é recusada), sem seguir redireções, com os tempos limite do `.env` e um máximo de 25 MB. Uma resposta que não seja um PDF, um erro 5xx ou uma falha de rede dão `FailureType::Transient` (pode repetir); uma recusa do Moloni dá `Validation`. Nenhuma mensagem de erro inclui a ligação, que é um portador válido 90 dias; os eventos do cliente HTTP do Laravel (Telescope, Sentry) continuam a vê-la. Só para documentos `issued` da empresa configurada.
+
+### Adotar documentos que já existem no Moloni
+
+Para importar documentos emitidos fora do pacote (por exemplo, por outro sistema) sem os voltar a emitir:
+
+```php
+use Noop\Moloni\Data\KnownDocument;
+
+// Lê o documento ao Moloni (documents/getOne) e regista-o como "issued":
+$invoice = Moloni::adopt(DocumentType::Invoice, $moloniDocumentId, $order);
+$receipt = Moloni::adopt(DocumentType::Receipt, $moloniReceiptId, $payment);   // depois das faturas que liquida
+
+// Sem acesso ao Moloni (desenvolvimento, onde esses documentos não existem): grava só o que se sabe.
+$row = Moloni::adoptKnown(new KnownDocument(
+    type: DocumentType::Invoice,
+    documentId: 123456,
+    companyId: 7,
+    reference: '#ORDER-1',
+    documentNumber: 'FT/12',
+    totalCents: 12300,
+    customerVat: '509999999',
+    issuedOn: now(),
+), $order);
+```
+
+- Fatura, fatura-recibo, recibo e nota de crédito; documentos em rascunho ou anulados são recusados. Idempotente por (`company_id`, `document_id`): adotar de novo devolve a mesma linha; o mesmo documento noutro modelo, ou com outro tipo, é recusado (`Validation`).
+- `adopt()` reconstrói o que os documentos seguintes precisam: as linhas na ordem do Moloni (para notas de crédito parciais), o cliente do Moloni, e as ligações dos recibos e das notas de crédito aos documentos já adotados (o saldo em aberto). Um recibo ou nota de crédito que se refira a um documento ainda não adotado é recusado: adote primeiro as faturas. Uma fatura com descontos, retenções, outra moeda ou mais de um imposto por linha é adotada sem linhas e fica sem notas de crédito pelo pacote (`payload.adopted.creditable` falso, com o motivo); o mesmo para uma fatura com uma nota de crédito adotada cujas linhas não se reconhecem.
+- `InvoiceDocument::adoptionGapCents()` compara o que o Moloni dava como liquidado na adoção com as ligações locais: diferente de zero quer dizer recibos ou notas de crédito por adotar. É uma fotografia do momento da adoção, para o relatório da importação.
+- `adoptKnown()` nunca chama o Moloni. O documento fica só de leitura: anular, PDF, recibos, notas de crédito, reemitir, converter, reenviar e reconciliar são recusados. `companyId` é obrigatório (a empresa onde o documento existe).
+- Não dispara `DocumentIssued` nem põe nada na fila: um anfitrião que envia emails nesse evento não os envia para documentos antigos. `adopt()` faz leituras ao Moloni e pode correr dentro de uma transação do anfitrião.
+- Uma fatura-recibo adotada não tem pagamento congelado: para a reemitir, passe o pagamento (`Moloni::reissue($document, $payment)`).
 
 ## Estados, falhas e eventos
 
@@ -464,7 +509,7 @@ it('handles a lost answer', function () {
 });
 ```
 
-- Os pedidos são validados, registados e congelados como de costume, e a linha é emitida de imediato: sem HTTP, sem fila, sem credenciais Moloni e sem definições configuradas (o fake traz as suas). Os eventos do pacote disparam. Os números dos documentos são `FAKE/{id}` a partir de 1000, e `pdfLink()` devolve uma ligação fictícia.
+- Os pedidos são validados, registados e congelados como de costume, e a linha é emitida de imediato: sem HTTP, sem fila, sem credenciais Moloni e sem definições configuradas (o fake traz as suas). Os eventos do pacote disparam. Os números dos documentos são `FAKE/{id}` a partir de 1000, `pdfLink()` devolve uma ligação fictícia e `pdfBytes()` um PDF mínimo fixo. `adopt()` corre a lógica real e lê `documents/getOne` por HTTP: simule-o com `Http::fake()`.
 - Asserções: `assertIssued(DocumentType $type, ?Closure $callback = null)`, `assertNothingIssued()` e `assertIssuedCount(int $n)`.
 - `failNext(FailureType $type)` faz o **pedido seguinte** terminar como o fluxo real o deixaria (`Unknown` fica `unknown`; os outros tipos ficam `failed`) e dispara `DocumentFailed`. Só afeta esse pedido; um pedido que devolva um documento já existente ou que seja recusado também o consome.
 - Limites: o fake não fala com o Moloni, por isso não valida impostos, isenções, clientes nem produtos; `cancel()` não anula nada no Moloni; e não simula retentativas nem reconciliação real (`reconcile()` volta a emitir a linha). O fake substitui o binding de `MoloniSettings` por um objeto próprio, mas as verificações do pacote continuam a ler a tabela de definições, pelo que **a tabela `settings` do spatie tem de existir** na base de dados de testes (corra as migrações).
