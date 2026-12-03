@@ -2,9 +2,9 @@
 
 All notable changes to this package are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-## Unreleased
+## 0.2.0 - 2026-12-03
 
-Proposed as 0.2.0: `Moloni::creditNote()` gains a parameter, so a subclass overriding it must follow.
+Breaking: `Moloni::creditNote()` gains a parameter, so a subclass overriding it must follow.
 
 ### Added
 

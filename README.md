@@ -2,7 +2,7 @@
 
 Pacote Laravel para emitir documentos fiscais no [Moloni](https://www.moloni.pt) a partir de projetos Laravel 13, com um plugin Filament v5 opcional para as definições e para a gestão dos documentos.
 
-> Versão 0.1.0, ainda não publicada. Licença: MIT.
+> Licença: MIT. Versões e alterações no [CHANGELOG](CHANGELOG.md).
 
 ## O que faz
 
