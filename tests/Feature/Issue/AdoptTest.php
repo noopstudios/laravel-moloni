@@ -347,6 +347,31 @@ it('counts an adopted credit note in what is left to credit', function () {
         ->toThrow(InvalidArgumentException::class, 'Line 1 of FT/1 can be credited by at most 1 more.');
 });
 
+it('adopts a credit note an invoice-receipt associates with 0, and lists it as unadopted until then', function () {
+    adoptFake([
+        8001 => adoptInvoiceRow(8001, [
+            'document_type_id' => 27, 'document_set_id' => 42, 'document_set_name' => 'FR', 'reconciled_value' => 47.3,
+            'reverse_associated_documents' => [['document_id' => 8201, 'value' => 0]],
+        ]),
+        // 2 of the 3 units of "Consulting": Moloni associates a credit note on an invoice-receipt with 0 (P22).
+        8201 => adoptSettlingRow(8201, 3, [[8001, 0]], ['net_value' => 20.0, 'products' => [['related_id' => 80012, 'qty' => 2, 'name' => 'Consulting', 'price' => 8.13008]]]),
+    ]);
+    $receipt = Moloni::adopt(DocumentType::InvoiceReceipt, 8001, adoptOrder());
+
+    // The gap cannot see it: it settles nothing.
+    expect($receipt->adoptionGapCents())->toBe(0)
+        ->and($receipt->unadoptedDependantIds())->toBe([8201]);
+
+    $credit = Moloni::adopt(DocumentType::CreditNote, 8201);
+
+    expect($credit->links()->sole()->amount_cents)->toBe(0)
+        ->and($credit->payload['credit']['lines'] ?? null)->toEqual([['index' => 1, 'quantity' => 2.0]])
+        ->and($credit->payload['credit']['unmapped'] ?? null)->toBeFalse()
+        ->and($receipt->unadoptedDependantIds())->toBe([])
+        ->and(fn () => Moloni::creditNote($receipt, [new CreditLine(1, 2)]))
+        ->toThrow(InvalidArgumentException::class, 'Line 1 of FR/1 can be credited by at most 1 more.');
+});
+
 it('adopts a credit note whose lines it cannot match, and then credits nothing more on its origin', function () {
     adoptFake([
         8001 => adoptInvoiceRow(),

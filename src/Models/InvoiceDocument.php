@@ -222,6 +222,9 @@ class InvoiceDocument extends Model
      * settle more here and make the gap smaller, even negative. An invoice-receipt counts its own
      * payment as settled, as Moloni does. Zero for documents not adopted from Moloni, receipts and
      * credit notes. A plain read.
+     *
+     * It misses credit notes Moloni associates with a value of 0 (every credit note on an
+     * invoice-receipt or on a paid invoice): unadoptedDependantIds() lists those too.
      */
     public function adoptionGapCents(): int
     {
@@ -236,6 +239,27 @@ class InvoiceDocument extends Model
             ->value('settled');
 
         return $reconciled - $settled - ($this->type === DocumentType::InvoiceReceipt ? $this->expected_total_cents : 0);
+    }
+
+    /**
+     * For a host's import report: the Moloni ids of the documents Moloni showed acting on an adopted
+     * document (receipts, credit notes, conversions), when it was adopted, that the package has no
+     * row of in the same company. A snapshot taken at adoption, as adoptionGapCents() is; empty for
+     * documents not adopted from Moloni. A plain read.
+     *
+     * @return list<int>
+     */
+    public function unadoptedDependantIds(): array
+    {
+        $ids = $this->payload['adopted']['reverse_document_ids'] ?? null;
+
+        if (! is_array($ids) || $ids === []) {
+            return [];
+        }
+
+        $known = self::query()->where('company_id', $this->company_id)->whereIn('document_id', $ids)->pluck('document_id')->all();
+
+        return array_values(array_diff(array_map(intval(...), $ids), $known));
     }
 
     /**
