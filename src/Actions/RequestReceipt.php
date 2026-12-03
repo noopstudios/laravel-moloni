@@ -315,6 +315,7 @@ class RequestReceipt
     {
         foreach ($invoices as $invoice) {
             $label = self::label($invoice);
+            AdoptDocument::assertNotKnown($invoice);
 
             if ($invoice->type !== DocumentType::Invoice || $invoice->status !== DocumentStatus::Issued || $invoice->document_id === null) {
                 throw new InvalidArgumentException(Message::get('Only issued invoices can be settled by a receipt, and :invoice is not one.', ['invoice' => $label]));

@@ -5,6 +5,7 @@ namespace Noop\Moloni\Testing;
 use Closure;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Support\Facades\Event;
+use Noop\Moloni\Actions\AdoptDocument;
 use Noop\Moloni\Contracts\Invoiceable;
 use Noop\Moloni\Data\CreditLine;
 use Noop\Moloni\Data\PaymentData;
@@ -22,6 +23,10 @@ use PHPUnit\Framework\Assert;
  * A test double for the Moloni manager, installed by Moloni::fake(). Requests are validated,
  * recorded and frozen as usual, then the row is issued on the spot: no HTTP, no queue, no
  * Moloni credentials or settings (it brings its own). The package events still fire.
+ *
+ * adopt() and adoptKnown() are the real ones: adoptKnown() needs nothing, adopt() still reads
+ * documents/getOne (and grant/) through Laravel's HTTP client, for company 1, so a test fakes
+ * those with Http::fake() and sets credentials in config. Fake ids never collide with adopted ones.
  */
 class MoloniFake extends Moloni
 {
@@ -144,13 +149,27 @@ class MoloniFake extends Moloni
         return parent::cancel($document, $reason);
     }
 
+    /**
+     * The real adoption, against the fake's settings (company 1); see the class docblock.
+     */
+    public function adopt(DocumentType $type, int $documentId, ?Model $invoiceable = null): InvoiceDocument
+    {
+        $this->useSettings();
+
+        return parent::adopt($type, $documentId, $invoiceable);
+    }
+
     public function pdfLink(InvoiceDocument $document): string
     {
+        AdoptDocument::assertNotKnown($document);
+
         return 'https://moloni.fake/documents/'.$document->document_id.'.pdf';
     }
 
     public function pdfBytes(InvoiceDocument $document): string
     {
+        AdoptDocument::assertNotKnown($document);
+
         return "%PDF-1.4\n% Moloni::fake() document {$document->document_id}\n%%EOF\n";
     }
 
@@ -172,7 +191,11 @@ class MoloniFake extends Moloni
             return;
         }
 
-        $this->lastDocumentId++;
+        // Past any id adopted in the company: (company_id, document_id) is unique.
+        do {
+            $this->lastDocumentId++;
+        } while (InvoiceDocument::query()->where('company_id', $document->company_id)->where('document_id', $this->lastDocumentId)->exists());
+
         $customer = $document->payload['invoice']['customer']['key'] ?? null;
         $document->fill([
             // The same customer key always maps to the same fake customer, as receipts need.

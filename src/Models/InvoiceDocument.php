@@ -215,6 +215,30 @@ class InvoiceDocument extends Model
     }
 
     /**
+     * For a host's import report: how much more Moloni showed settled on an adopted document, when
+     * it was adopted, than the live receipts and credit notes the package links to it now. Non-zero
+     * means receipts or credit notes of it were not adopted (or were cancelled in Moloni since).
+     * Moloni's figure is a snapshot taken at adoption: documents issued later through the package
+     * settle more here and make the gap smaller, even negative. An invoice-receipt counts its own
+     * payment as settled, as Moloni does. Zero for documents not adopted from Moloni, receipts and
+     * credit notes. A plain read.
+     */
+    public function adoptionGapCents(): int
+    {
+        $reconciled = $this->payload['adopted']['reconciled_cents'] ?? null;
+
+        if (! is_int($reconciled) || ! in_array($this->type, [DocumentType::Invoice, DocumentType::InvoiceReceipt], true)) {
+            return 0;
+        }
+
+        $settled = (int) self::settledCentsQuery($this->getConnection()->query())
+            ->where('l.associated_document_id', $this->getKey())
+            ->value('settled');
+
+        return $reconciled - $settled - ($this->type === DocumentType::InvoiceReceipt ? $this->expected_total_cents : 0);
+    }
+
+    /**
      * What each invoice still owes, for code that allocates against invoices (receipts, and credit
      * notes when they come): call it inside the transaction that locked the invoices with
      * lockForUpdate(), in ascending id order. The live settling links and their documents are read

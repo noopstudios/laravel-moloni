@@ -202,7 +202,9 @@ class RequestCreditNote
 
     /**
      * Whether anything is still creditable on the document, to show or hide the action: a plain
-     * read, without locks (it runs while a table renders), and false when it has no recorded lines.
+     * read, without locks (it runs while a table renders), and false when it has no recorded lines
+     * (or was adopted without lines the package can credit, or has a credit note whose lines it
+     * does not know).
      */
     public function hasCreditable(InvoiceDocument $origin): bool
     {
@@ -324,6 +326,10 @@ class RequestCreditNote
     {
         $current = InvoiceDocument::query()->whereKey($origin->getKey())->lockForUpdate()->first();
 
+        if ($current !== null) {
+            AdoptDocument::assertNotKnown($current);
+        }
+
         // A superseded document with a Moloni id is still valid there (a reissue cancels nothing).
         if ($current === null
             || ! in_array($current->type, [DocumentType::Invoice, DocumentType::InvoiceReceipt], true)
@@ -344,6 +350,10 @@ class RequestCreditNote
 
     private function frozenInvoice(InvoiceDocument $origin): InvoiceData
     {
+        if (($origin->payload['adopted']['creditable'] ?? null) === false) {
+            throw new InvalidArgumentException(Message::get('The document :document was adopted with lines the package cannot credit; credit it in Moloni.', ['document' => self::label($origin)]));
+        }
+
         $invoice = $origin->payload['invoice'] ?? null;
 
         if (! is_array($invoice)) {
@@ -383,6 +393,11 @@ class RequestCreditNote
             ->unique('id');
 
         foreach ($live as $credit) {
+            if (($credit->payload['credit']['unmapped'] ?? false) === true) {
+                // What it credited is unknown, so nothing on the origin can be counted as left.
+                throw new InvalidArgumentException(Message::get('The document :document has a credit note whose lines the package does not know; credit it in Moloni.', ['document' => self::label($origin)]));
+            }
+
             foreach (self::creditOf($credit)['lines'] as $line) {
                 if (isset($remaining[$line['index']])) {
                     $remaining[$line['index']] = $remaining[$line['index']]->minus(self::decimal($line['quantity']));

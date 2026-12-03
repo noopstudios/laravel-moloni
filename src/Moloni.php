@@ -10,11 +10,13 @@ use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Support\Facades\Event;
 use InvalidArgumentException;
 use LogicException;
+use Noop\Moloni\Actions\AdoptDocument;
 use Noop\Moloni\Actions\RequestCreditNote;
 use Noop\Moloni\Actions\RequestReceipt;
 use Noop\Moloni\Contracts\Invoiceable;
 use Noop\Moloni\Data\CreditLine;
 use Noop\Moloni\Data\InvoiceData;
+use Noop\Moloni\Data\KnownDocument;
 use Noop\Moloni\Data\PaymentData;
 use Noop\Moloni\Enums\DocumentStatus;
 use Noop\Moloni\Enums\DocumentType;
@@ -268,6 +270,55 @@ class Moloni
     }
 
     /**
+     * Records a document of the configured company that Moloni already has (issued before the
+     * package, or whose row was lost), read with documents/getOne, as an issued row: $invoiceable
+     * takes its live slot (an invoice or invoice-receipt) or owns it (a receipt); a credit note
+     * takes its origin's. Nothing is written to Moloni, no job runs, and DocumentIssued never fires
+     * (listeners would, e.g., email a document issued long ago).
+     *
+     * Adopting the same document again returns its row, when it is the same type for the same
+     * invoiceable (Validation otherwise). A receipt or credit note links to the documents it
+     * settles or credits, which must already be issued or adopted in the package and still owe
+     * what it allocates to them there: adopt in Moloni's order (Validation otherwise). Drafts,
+     * cancelled documents and documents of another type are refused (Validation).
+     *
+     * An invoice or invoice-receipt is creditable by the package only when its request can be
+     * rebuilt exactly (see payload.adopted.creditable and .reason): in euros, without discounts or
+     * deductions, each line with one non-cumulative tax or an exemption, adding up to Moloni's
+     * total. A credit note whose lines cannot be matched to its origin's is adopted, but its origin
+     * then takes no more credit notes from the package. An adopted invoice-receipt has no frozen
+     * payment: reissue() it only with one.
+     *
+     * Moloni is read before the transaction; the documents linked are then locked as receipt()
+     * locks invoices, with the same deadlock rules. The row is inserted in a savepoint, so this
+     * may run inside a host transaction.
+     *
+     * @throws InvalidArgumentException When the type cannot be adopted or the invoiceable is not saved.
+     * @throws MoloniException When Moloni's document cannot be adopted (Validation), or cannot be read.
+     */
+    public function adopt(DocumentType $type, int $documentId, ?Model $invoiceable = null): InvoiceDocument
+    {
+        return app(AdoptDocument::class)->fromMoloni($type, $documentId, $invoiceable);
+    }
+
+    /**
+     * Records a document from what the application knows of it, without calling Moloni: for an
+     * environment where the package cannot read it (e.g. a development copy of production data).
+     * Its company is the one given, never the configured one. The row counts in balances like any
+     * other, but the package never acts on it in Moloni: cancel(), pdfLink(), pdfBytes(),
+     * reissue(), retry(), reconcile(), receipts settling it and credit notes on it are refused
+     * (Validation), and a known credit note stops further credit notes on its origin. Otherwise as
+     * adopt(), whose idempotency and linking rules it shares; its allocations may be known rows.
+     *
+     * @throws InvalidArgumentException When the invoiceable is not saved.
+     * @throws MoloniException When the document cannot be adopted (Validation).
+     */
+    public function adoptKnown(KnownDocument $known, ?Model $invoiceable = null): InvoiceDocument
+    {
+        return app(AdoptDocument::class)->fromKnown($known, $invoiceable);
+    }
+
+    /**
      * A failed receipt or credit note requested again under its key: sent again as retry() does,
      * unless another call or run got to it first, in which case the row is returned as it now is.
      * One that no longer fits its documents is still refused.
@@ -349,6 +400,9 @@ class Moloni
      * the document, the reverse of retry() and resends: outside a transaction the package retries
      * its own; inside a host transaction the deadlock surfaces as Laravel's DeadlockException (or a
      * QueryException) with the host transaction already rolled back: retry the whole unit of work.
+     *
+     * An invoice-receipt reissued without $payment takes its frozen payment; one adopted with
+     * adopt() has none, so it needs $payment (InvalidArgumentException otherwise).
      */
     public function reissue(InvoiceDocument $document, ?PaymentData $payment = null, ?int $dueInDays = null): InvoiceDocument
     {
@@ -426,6 +480,7 @@ class Moloni
                 $connection->transaction(function () use ($document) {
                     // The caller's copy may be stale: the status is checked on the locked row.
                     $current = InvoiceDocument::query()->whereKey($document->getKey())->lockForUpdate()->firstOrFail();
+                    AdoptDocument::assertNotKnown($current);
 
                     if ($current->status !== DocumentStatus::Failed) {
                         throw new MoloniException(__('Only a failed document can be retried.'), FailureType::Validation);
@@ -456,6 +511,7 @@ class Moloni
         $this->whileHolding($document, function () use ($document) {
             // The caller's copy may be stale: the status is checked on the stored row.
             $document->refresh();
+            AdoptDocument::assertNotKnown($document);
 
             if ($document->status !== DocumentStatus::Unknown) {
                 throw new MoloniException(__('Only a document awaiting confirmation can be reconciled.'), FailureType::Validation);
@@ -582,6 +638,7 @@ class Moloni
             $document->getConnection()->transaction(function () use ($document) {
                 $current = InvoiceDocument::query()->whereKey($document->getKey())->lockForUpdate()->firstOrFail();
                 $label = $current->document_number ?? $current->reference;
+                AdoptDocument::assertNotKnown($current);
 
                 // A superseded document is still valid in Moloni when its reissue came after it got there.
                 if (! in_array($current->status, [DocumentStatus::Issued, DocumentStatus::Superseded], true) || $current->document_id === null) {
@@ -739,6 +796,8 @@ class Moloni
      */
     private function pdfDocumentId(InvoiceDocument $document): int
     {
+        AdoptDocument::assertNotKnown($document);
+
         if ($document->status !== DocumentStatus::Issued || $document->document_id === null) {
             throw new MoloniException(__('The document :reference has not been issued in Moloni.', ['reference' => $document->reference]), FailureType::Validation);
         }
@@ -875,6 +934,8 @@ class Moloni
 
     private function assertReissuable(InvoiceDocument $document): void
     {
+        AdoptDocument::assertNotKnown($document);
+
         if ($document->type === DocumentType::Proforma) {
             throw new MoloniException(__('A pro-forma cannot be reissued; request a new one with a new key instead.'), FailureType::Validation);
         }
@@ -889,6 +950,8 @@ class Moloni
 
     private function assertConvertible(InvoiceDocument $proforma): void
     {
+        AdoptDocument::assertNotKnown($proforma);
+
         if ($proforma->type !== DocumentType::Proforma || $proforma->status !== DocumentStatus::Issued || $proforma->document_id === null) {
             throw new MoloniException(__('Only an issued pro-forma can be converted.'), FailureType::Validation);
         }
