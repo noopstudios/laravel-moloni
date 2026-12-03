@@ -298,6 +298,7 @@ it('adopts an invoice-receipt whose row was lost, then credits one of its lines'
     $row = $client->document((int) $credit->document_id);
 
     expect(MoloniClient::cents($row['net_value']))->toBe(1230)
+        ->and($row['notes'] ?? null)->toBe('Teste automático do pacote')
         ->and((int) $row['products'][0]['related_id'])->toBe((int) $client->document($documentId)['products'][1]['document_product_id']);
 });
 
@@ -384,6 +385,11 @@ function sandboxGuard(RequestSending $event, int $companyId, int $documentSetId)
     $path = (string) parse_url($event->request->url(), PHP_URL_PATH);
 
     if (str_contains($path, '/grant/')) {
+        return;
+    }
+
+    // The PDF download is a plain GET to Moloni's download page, signed for one document.
+    if ($event->request->method() === 'GET' && str_starts_with($event->request->url(), MoloniClient::PDF_DOWNLOAD_URL.'?')) {
         return;
     }
 
