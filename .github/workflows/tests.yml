@@ -16,8 +16,8 @@ jobs:
 
     name: PHP ${{ matrix.php }}
 
-    # For the MySQL interleaving tests (tests/Feature/Issue/*MysqlTest.php). The service starts on
-    # every leg, but only the PHP 8.4 leg points the tests at it (see the pest step).
+    # For the concurrency tests (see tests/Concurrency.php). The services start on every leg, but
+    # only the PHP 8.4 leg points the tests at them (see the pest step).
     services:
       mysql:
         image: mysql:8.0
@@ -31,6 +31,18 @@ jobs:
           --health-interval=10s
           --health-timeout=5s
           --health-retries=10
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_HOST_AUTH_METHOD: trust
+          POSTGRES_DB: laravel_moloni_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -h 127.0.0.1 -U postgres"
+          --health-interval=10s
+          --health-timeout=5s
+          --health-retries=10
 
     steps:
       - uses: actions/checkout@v4
@@ -38,7 +50,7 @@ jobs:
       - uses: shivammathur/setup-php@v2
         with:
           php-version: ${{ matrix.php }}
-          extensions: pdo_sqlite, pdo_mysql, pcntl, posix, intl
+          extensions: pdo_sqlite, pdo_mysql, pdo_pgsql, pcntl, posix, intl
           coverage: none
 
       - run: composer update --prefer-dist --no-interaction --no-progress
@@ -49,9 +61,55 @@ jobs:
 
       - run: vendor/bin/pest
         env:
-          # An empty database name skips the MySQL tests, as on a developer machine without MySQL.
+          # An empty database name skips the concurrency tests on that server, as on a developer
+          # machine without it.
           MOLONI_TEST_MYSQL_DATABASE: ${{ matrix.php == '8.4' && 'laravel_moloni_test' || '' }}
           MOLONI_TEST_MYSQL_HOST: 127.0.0.1
           MOLONI_TEST_MYSQL_PORT: 3306
           MOLONI_TEST_MYSQL_USERNAME: root
           MOLONI_TEST_MYSQL_PASSWORD: ''
+          MOLONI_TEST_PGSQL_DATABASE: ${{ matrix.php == '8.4' && 'laravel_moloni_test' || '' }}
+          MOLONI_TEST_PGSQL_HOST: 127.0.0.1
+          MOLONI_TEST_PGSQL_PORT: 5432
+          MOLONI_TEST_PGSQL_USERNAME: postgres
+          MOLONI_TEST_PGSQL_PASSWORD: ''
+
+  postgres:
+    runs-on: ubuntu-latest
+
+    name: PHP 8.4 on PostgreSQL
+
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_HOST_AUTH_METHOD: trust
+          POSTGRES_DB: laravel_moloni_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -h 127.0.0.1 -U postgres"
+          --health-interval=10s
+          --health-timeout=5s
+          --health-retries=10
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.4'
+          extensions: pdo_sqlite, pdo_pgsql, pcntl, posix, intl
+          coverage: none
+
+      - run: composer update --prefer-dist --no-interaction --no-progress
+
+      # The whole suite on PostgreSQL (READ COMMITTED), its concurrency tests included.
+      - run: vendor/bin/pest
+        env:
+          MOLONI_TEST_DB: pgsql
+          MOLONI_TEST_PGSQL_DATABASE: laravel_moloni_test
+          MOLONI_TEST_PGSQL_HOST: 127.0.0.1
+          MOLONI_TEST_PGSQL_PORT: 5432
+          MOLONI_TEST_PGSQL_USERNAME: postgres
+          MOLONI_TEST_PGSQL_PASSWORD: ''
