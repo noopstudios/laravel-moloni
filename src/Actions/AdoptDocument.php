@@ -66,11 +66,19 @@ class AdoptDocument
      */
     public static function assertNotKnown(InvoiceDocument $document): void
     {
-        if (($document->payload['adopted']['source'] ?? null) === self::SOURCE_KNOWN) {
+        if (self::isKnown($document)) {
             throw new MoloniException(Message::get('The document :document was adopted from what the application knew, not read from Moloni: the package cannot act on it.', [
                 'document' => $document->document_number ?? $document->reference,
             ]), FailureType::Validation);
         }
+    }
+
+    /**
+     * Whether the document was adopted with Moloni::adoptKnown().
+     */
+    public static function isKnown(InvoiceDocument $document): bool
+    {
+        return ($document->payload['adopted']['source'] ?? null) === self::SOURCE_KNOWN;
     }
 
     /**
@@ -104,6 +112,8 @@ class AdoptDocument
             : MoloniClient::documentNumber($row) ?? throw self::unreadable($documentId, 'number');
         $vat = is_scalar($row['entity_vat'] ?? null) ? (string) $row['entity_vat'] : null;
         $payload = [];
+        $invoice = null;
+        $creditable = false;
 
         if (in_array($type, [DocumentType::Invoice, DocumentType::InvoiceReceipt], true)) {
             $invoice = $this->invoiceOf($row);
@@ -120,8 +130,8 @@ class AdoptDocument
 
         $payload['adopted'] = [
             'source' => self::SOURCE_MOLONI,
-            'creditable' => $creditable ?? false,
-            ...(isset($invoice) && is_string($invoice) ? ['reason' => $invoice] : []),
+            'creditable' => $creditable,
+            ...(is_string($invoice) ? ['reason' => $invoice] : []),
             // Snapshots, for the host's import report (see InvoiceDocument::adoptionGapCents()).
             'reconciled_cents' => MoloniClient::cents($row['reconciled_value'] ?? null),
             'reverse_document_ids' => self::reverseIds($row),
@@ -158,7 +168,7 @@ class AdoptDocument
         $existing = InvoiceDocument::query()->where('company_id', $known->companyId)->where('document_id', $known->documentId)->first();
 
         if ($existing !== null) {
-            return $this->same($existing, $known->type, $owner);
+            return $this->same($existing, $known->type, $owner, $known->totalCents);
         }
 
         $targets = [];
@@ -215,11 +225,13 @@ class AdoptDocument
 
     /**
      * The row already recorded for the Moloni document, when it is the same type for the same
-     * invoiceable (for a credit note, which takes its origin's, only when one was given).
+     * invoiceable (for a credit note, which takes its origin's, only when one was given), valid in
+     * Moloni as far as the package knows (issued, or superseded by a reissue), and, when a total is
+     * given (a known document), of that total.
      *
      * @param  array{0: string, 1: string}|null  $owner
      */
-    private function same(InvoiceDocument $existing, DocumentType $type, ?array $owner): InvoiceDocument
+    private function same(InvoiceDocument $existing, DocumentType $type, ?array $owner, ?int $totalCents = null): InvoiceDocument
     {
         $existingOwner = $existing->invoiceable_type === null || $existing->invoiceable_id === null
             ? null
@@ -228,6 +240,14 @@ class AdoptDocument
 
         if ($existing->type !== $type || ! $sameOwner) {
             throw new MoloniException(Message::get('The Moloni document :id is already in the package as another type of document or for another invoiceable.', ['id' => (int) $existing->document_id]), FailureType::Validation);
+        }
+
+        if (! in_array($existing->status, [DocumentStatus::Issued, DocumentStatus::Superseded], true) || $existing->document_id === null) {
+            throw new MoloniException(Message::get('The Moloni document :id is already in the package, but not as an issued document.', ['id' => (int) $existing->document_id]), FailureType::Validation);
+        }
+
+        if ($totalCents !== null && $existing->expected_total_cents !== $totalCents) {
+            throw new MoloniException(Message::get('The Moloni document :id is already in the package with another total.', ['id' => (int) $existing->document_id]), FailureType::Validation);
         }
 
         return $existing;
@@ -326,7 +346,9 @@ class AdoptDocument
 
     /**
      * Records the row and its links: the documents it acts on are locked and checked, the row is
-     * inserted in a savepoint, and a concurrent adoption of the same document returns its row.
+     * inserted in a savepoint, and a concurrent adoption of the same document returns its row. A
+     * request of the package for the same reference that has no Moloni id yet must be reconciled
+     * instead: adopting beside it could leave two rows for one Moloni document.
      *
      * @param  array<string, mixed>  $attributes
      * @param  array<int, int>  $targets  Row id => cents.
@@ -341,10 +363,38 @@ class AdoptDocument
         $companyId = $attributes['company_id'];
         /** @var int $documentId */
         $documentId = $attributes['document_id'];
+        $reference = (string) $attributes['reference'];
+        // A known document's total is what the application says: adopting it again must say the same.
+        $totalCents = $source === self::SOURCE_KNOWN ? (int) $attributes['expected_total_cents'] : null;
         $connection = (new InvoiceDocument)->getConnection();
 
-        return $connection->transaction(function () use ($connection, $attributes, $targets, $owner, $source, $credited, $originProducts, $type, $companyId, $documentId) {
-            $locked = $this->lockTargets($type, $targets, $companyId, $source, (string) $attributes['reference']);
+        return $connection->transaction(function () use ($connection, $attributes, $targets, $owner, $source, $credited, $originProducts, $type, $companyId, $documentId, $reference, $totalCents) {
+            $locked = $this->lockTargets($type, $targets, $companyId, $source, $reference);
+
+            if ($locked->isNotEmpty()) {
+                // Adopted by another transaction while this one waited for the documents it acts
+                // on, whose allocations it already counts: a locking read sees it even under a
+                // host transaction's older snapshot.
+                $existing = InvoiceDocument::query()->where('company_id', $companyId)->where('document_id', $documentId)->lockForUpdate()->first();
+
+                if ($existing !== null) {
+                    return $this->same($existing, $type, $owner, $totalCents);
+                }
+            }
+
+            $unconfirmed = InvoiceDocument::query()
+                ->where('company_id', $companyId)
+                ->where('type', $type)
+                ->where('reference', $reference)
+                ->whereNull('document_id')
+                ->whereIn('status', DocumentStatus::live())
+                ->exists();
+
+            if ($unconfirmed) {
+                throw new MoloniException(Message::get('A request for :reference in the package has not been confirmed yet: reconcile it instead of adopting the document.', ['reference' => $reference]), FailureType::Validation);
+            }
+
+            $this->assertOwed($locked, $targets, $reference);
             /** @var array<string, mixed> $payload */
             $payload = $attributes['payload'];
 
@@ -403,18 +453,19 @@ class AdoptDocument
                 $existing = InvoiceDocument::query()->where('company_id', $companyId)->where('document_id', $documentId)->lockForUpdate()->first();
 
                 if ($existing === null) {
-                    throw new MoloniException(Message::get('Another live document already exists for :reference.', ['reference' => (string) $attributes['reference']]), FailureType::Validation);
+                    throw new MoloniException(Message::get('Another live document already exists for :reference.', ['reference' => $reference]), FailureType::Validation);
                 }
 
-                return $this->same($existing, $type, $owner);
+                return $this->same($existing, $type, $owner, $totalCents);
             }
         }, $connection->transactionLevel() === 0 ? self::DEADLOCK_ATTEMPTS : 1);
     }
 
     /**
      * The documents a receipt settles (issued invoices) or a credit note credits (an issued invoice
-     * or invoice-receipt, or one superseded after it reached Moloni), locked in ascending id order,
-     * each owing at least what is allocated to it in the package.
+     * or invoice-receipt, or one superseded after it reached Moloni), locked in ascending id order.
+     * What Moloni showed links only to documents read from Moloni, and a known document only to
+     * known ones.
      *
      * @param  array<int, int>  $targets  Row id => cents.
      * @return Collection<int, InvoiceDocument>
@@ -435,8 +486,12 @@ class AdoptDocument
 
         foreach ($locked as $document) {
             if ($source === self::SOURCE_MOLONI) {
-                // What Moloni showed links only to documents the package has from Moloni.
                 self::assertNotKnown($document);
+            } elseif (! self::isKnown($document)) {
+                throw new MoloniException(Message::get(':reference was adopted from what the application knew, so it can only settle or credit documents adopted the same way, and :document was not.', [
+                    'reference' => $reference,
+                    'document' => $document->document_number ?? $document->reference,
+                ]), FailureType::Validation);
             }
 
             $acts = $type === DocumentType::Receipt
@@ -455,6 +510,17 @@ class AdoptDocument
             IssueDocument::assertNotBeingCancelled($document);
         }
 
+        return $locked;
+    }
+
+    /**
+     * Each locked document owes at least what is allocated to it in the package.
+     *
+     * @param  Collection<int, InvoiceDocument>  $locked
+     * @param  array<int, int>  $targets  Row id => cents.
+     */
+    private function assertOwed(Collection $locked, array $targets, string $reference): void
+    {
         $owed = InvoiceDocument::outstandingCentsForUpdate($locked);
 
         foreach ($locked as $document) {
@@ -467,8 +533,6 @@ class AdoptDocument
                 ]), FailureType::Validation);
             }
         }
-
-        return $locked;
     }
 
     /**

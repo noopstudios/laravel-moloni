@@ -5,7 +5,8 @@
  * receipt that waited for the invoice lock while another receipt took the money is refused; a
  * same-key call committed meanwhile is returned; gap-lock deadlocks between receipts on unrelated
  * invoices are retried at top level on MySQL and reach the caller inside a host transaction, and
- * do not happen on PostgreSQL. See tests/Concurrency.php for the variables; the tests are skipped
+ * do not happen on PostgreSQL; an adoption that waited for the invoice while another adopted the
+ * same receipt returns that one. See tests/Concurrency.php for the variables; the tests are skipped
  * without them.
  */
 
@@ -180,6 +181,45 @@ it('returns the receipt another transaction committed under the same key while t
     expect($receipt->id)->toBe((int) $wait())
         ->and(InvoiceDocument::where('type', DocumentType::Receipt)->count())->toBe(1);
     Queue::assertNothingPushed();
+    rcNoOverAllocation();
+})->with(Concurrency::DRIVERS);
+
+it('returns the adopted receipt another transaction committed while this one waited for the invoice', function (string $driver) {
+    Concurrency::requireFork();
+    Concurrency::setUp($driver);
+    Http::preventStrayRequests();
+    Http::fake([
+        '*/grant/*' => moloniGrant(),
+        '*/documents/getOne/*' => Http::response(moloniDocumentRow([
+            'document_id' => 8101, 'company_id' => 5, 'document_type_id' => 2, 'document_set_id' => 43, 'document_set_name' => 'RC',
+            'number' => 1, 'date' => '2026-04-25T00:00:00+0000', 'our_reference' => '', 'net_value' => 123,
+            'associated_documents' => [['associated_id' => 8001, 'value' => 123]],
+        ])),
+    ]);
+    useIssueSettings(['document_sets' => ['invoice' => 41, 'invoice_receipt' => 42, 'receipt' => 43]]);
+    travelTo(Carbon::parse('2026-05-04 10:00:00'));
+    $invoice = rcInvoice();
+    // The other adoption holds the invoice lock a little before it commits the receipt.
+    [$wait, $ready] = Concurrency::fork(function (Closure $ready): string {
+        InvoiceDocument::creating(function () use ($ready) {
+            $ready();
+            usleep(1_000_000);
+        });
+
+        return (string) Moloni::adopt(DocumentType::Receipt, 8101)->id;
+    });
+    expect($ready())->toBeTrue();
+    $adopted = null;
+
+    $waited = Concurrency::timed(function () use (&$adopted) {
+        $adopted = Moloni::adopt(DocumentType::Receipt, 8101);
+    });
+
+    expect($adopted?->id)->toBe((int) $wait())
+        ->and($waited)->toBeGreaterThan(0.5)
+        ->and(InvoiceDocument::where('type', DocumentType::Receipt)->count())->toBe(1)
+        ->and($invoice->settledBy()->count())->toBe(1)
+        ->and($invoice->outstandingCents())->toBe(0);
     rcNoOverAllocation();
 })->with(Concurrency::DRIVERS);
 

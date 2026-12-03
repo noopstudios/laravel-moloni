@@ -214,6 +214,54 @@ it('returns the row a concurrent adoption inserted first', function () {
         ->and(InvoiceDocument::query()->count())->toBe(1);
 });
 
+it('returns an existing row when it is issued or superseded, and refuses it otherwise', function (DocumentStatus $status, bool $returned) {
+    adoptFake([]);
+    $existing = InvoiceDocument::factory()->invoice()->create(['status' => $status, 'company_id' => 5, 'document_id' => 8001]);
+
+    $call = fn () => Moloni::adopt(DocumentType::Invoice, 8001);
+
+    if ($returned) {
+        expect($call()->is($existing))->toBeTrue();
+    } else {
+        $e = catchMoloniException($call);
+
+        expect($e->type)->toBe(FailureType::Validation)
+            ->and($e->getMessage())->toBe('The Moloni document 8001 is already in the package, but not as an issued document.');
+    }
+
+    expect(InvoiceDocument::query()->count())->toBe(1);
+    Http::assertNothingSent();
+})->with([
+    'issued' => [DocumentStatus::Issued, true],
+    'superseded' => [DocumentStatus::Superseded, true],
+    'voided' => [DocumentStatus::Voided, false],
+    'unknown' => [DocumentStatus::Unknown, false],
+]);
+
+it('refuses to adopt beside a request of the package for the same reference that has no Moloni id yet', function (DocumentStatus $status) {
+    adoptFake([8001 => adoptInvoiceRow()]);
+    $order = adoptOrder();
+    InvoiceDocument::factory()->invoice()->create([
+        'invoiceable_type' => $order->getMorphClass(),
+        'invoiceable_id' => $order->id,
+        'status' => $status,
+        'company_id' => 5,
+        'reference' => '#LEGACY-8001',
+    ]);
+
+    $withoutOwner = catchMoloniException(fn () => Moloni::adopt(DocumentType::Invoice, 8001));
+    $withOwner = catchMoloniException(fn () => Moloni::adopt(DocumentType::Invoice, 8001, $order));
+
+    expect([$withoutOwner->type, $withOwner->type])->toBe([FailureType::Validation, FailureType::Validation])
+        ->and($withoutOwner->getMessage())->toBe('A request for #LEGACY-8001 in the package has not been confirmed yet: reconcile it instead of adopting the document.')
+        ->and($withOwner->getMessage())->toBe($withoutOwner->getMessage())
+        ->and(InvoiceDocument::query()->count())->toBe(1);
+})->with([
+    'pending' => [DocumentStatus::Pending],
+    'issuing' => [DocumentStatus::Issuing],
+    'unknown' => [DocumentStatus::Unknown],
+]);
+
 it('refuses an invoice whose invoiceable already has another live document', function () {
     $order = adoptOrder();
     adoptFake([8001 => function () use ($order) {
@@ -415,6 +463,29 @@ it('adopts known documents without calling Moloni, and never acts on them in Mol
     Http::assertNothingSent();
     expect(InvoiceDocument::query()->count())->toBe(3)
         ->and($invoice->fresh()?->status)->toBe(DocumentStatus::Issued);
+});
+
+it('returns the same known document when adopted again with the same values, and refuses another total', function () {
+    $order = adoptOrder();
+    $first = adoptKnown(DocumentType::Invoice, 501, 12300, order: $order);
+
+    $again = adoptKnown(DocumentType::Invoice, 501, 12300, order: $order);
+    $otherTotal = catchMoloniException(fn () => adoptKnown(DocumentType::Invoice, 501, 12301, order: $order));
+
+    expect($again->is($first))->toBeTrue()
+        ->and($otherTotal->type)->toBe(FailureType::Validation)
+        ->and($otherTotal->getMessage())->toBe('The Moloni document 501 is already in the package with another total.')
+        ->and(InvoiceDocument::query()->count())->toBe(1);
+});
+
+it('refuses to link a known document to one not adopted the same way', function () {
+    $invoice = InvoiceDocument::factory()->invoice()->issued()->create(['company_id' => 777, 'document_id' => 501, 'document_number' => 'FT/1', 'expected_total_cents' => 12300]);
+
+    $e = catchMoloniException(fn () => adoptKnown(DocumentType::Receipt, 502, 2300, [[$invoice, 2300]]));
+
+    expect($e->type)->toBe(FailureType::Validation)
+        ->and($e->getMessage())->toBe('#KNOWN-502 was adopted from what the application knew, so it can only settle or credit documents adopted the same way, and FT/1 was not.')
+        ->and(InvoiceDocument::query()->count())->toBe(1);
 });
 
 it('refuses to link a document read from Moloni to a known one', function () {
