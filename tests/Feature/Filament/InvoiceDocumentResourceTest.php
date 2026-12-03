@@ -202,6 +202,8 @@ it('shows each action only where the manager accepts it', function () {
     $superseded = issuedInvoice(['status' => DocumentStatus::Superseded, 'document_id' => 8002]);
     // Reissued while unconfirmed: nothing of it is known in Moloni.
     $supersededUnknown = issuedInvoice(['status' => DocumentStatus::Superseded, 'document_id' => null, 'document_number' => null]);
+    // Adopted with Moloni::adoptKnown(): read-only.
+    $known = issuedInvoice(['document_id' => 8003, 'payload' => ['adopted' => ['source' => 'known', 'creditable' => false]]]);
 
     $visible = [
         'retry' => [],
@@ -212,7 +214,7 @@ it('shows each action only where the manager accepts it', function () {
         'cancel' => [$invoice, $proforma, $receipt, $superseded],
         'downloadPdf' => [$invoice, $proforma, $receipt],
     ];
-    $all = [$invoice, $unknownInvoice, $unknownReceipt, $proforma, $receipt, $pending, $superseded, $supersededUnknown];
+    $all = [$invoice, $unknownInvoice, $unknownReceipt, $proforma, $receipt, $pending, $superseded, $supersededUnknown, $known];
     $component = Livewire::test(ListInvoiceDocuments::class);
 
     foreach ($visible as $name => $documents) {

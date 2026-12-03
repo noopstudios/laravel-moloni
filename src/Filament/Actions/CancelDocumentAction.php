@@ -9,6 +9,7 @@ use Filament\Support\Exceptions\Halt;
 use Filament\Support\Icons\Heroicon;
 use InvalidArgumentException;
 use LogicException;
+use Noop\Moloni\Actions\AdoptDocument;
 use Noop\Moloni\Enums\DocumentStatus;
 use Noop\Moloni\Enums\DocumentType;
 use Noop\Moloni\Enums\FailureType;
@@ -41,7 +42,9 @@ class CancelDocumentAction extends Action
         $this->label(__('Cancel in Moloni'))
             ->icon(Heroicon::OutlinedXCircle)
             ->color('danger')
-            ->visible(fn (?InvoiceDocument $record): bool => self::isValidInMoloni($record, DocumentType::cases()))
+            ->visible(fn (?InvoiceDocument $record): bool => self::isValidInMoloni($record, DocumentType::cases())
+                && $record !== null
+                && ! AdoptDocument::isKnown($record))
             ->requiresConfirmation()
             ->modalHeading(__('Cancel the document in Moloni'))
             ->modalDescription(__('Moloni annuls the document and it no longer counts. Moloni refuses while other documents depend on it.'))
