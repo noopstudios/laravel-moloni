@@ -324,7 +324,7 @@ it('claims nothing of a fully paid invoice', function () {
     Moloni::creditNote($origin, [new CreditLine(0, 1)]);
 
     expect(moloniRequests('creditNotes/insert')[0]['associated_documents'])->toBe([['associated_id' => 8001, 'value' => 0.0]])
-        ->and(InvoiceDocumentLink::where('associated_document_id', $origin->id)->sum('amount_cents'))->toBe(4920);
+        ->and((int) InvoiceDocumentLink::where('associated_document_id', $origin->id)->sum('amount_cents'))->toBe(4920);
 });
 
 it('limits a second credit note by what the first one claimed', function () {
