@@ -315,11 +315,11 @@ it('records one credit note when the same form is submitted twice', function () 
     expect($second->instance()->mountedActions[0]['data']['idempotency_key'] ?? null)->toMatch('/^[0-9a-f-]{36}$/');
 
     Livewire::test(ViewInvoiceDocument::class, ['record' => $document->getKey()])
-        ->callAction('creditNote', ['idempotency_key' => 'form-1'])
+        ->callAction('creditNote', ['idempotency_key' => 'form-1', 'reason' => 'Returned goods'])
         ->assertHasNoActionErrors();
     $second->set('mountedActions.0.data.idempotency_key', 'form-1')->callMountedAction();
 
-    expect(InvoiceDocument::query()->where('type', DocumentType::CreditNote)->count())->toBe(1);
+    expect(InvoiceDocument::query()->where('type', DocumentType::CreditNote)->sole()->payload['invoice']['notes'] ?? null)->toBe('Returned goods');
 });
 
 it('offers a full credit note when Moloni refuses the cancellation', function () {

@@ -561,6 +561,8 @@ class IssueDocument implements ShouldBeUnique, ShouldQueue
             'customer_id' => (int) $customerId,
             'our_reference' => $document->reference,
             'status' => 1,
+            // The reason given when it was requested.
+            ...($frozen->notes !== null ? ['notes' => $frozen->notes] : []),
             'products' => $lines,
             'associated_documents' => [[
                 'associated_id' => $credit['moloni_document_id'],

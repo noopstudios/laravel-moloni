@@ -48,10 +48,14 @@ class RequestCreditNote
      * Returns the credit note and whether it was created by this call (false: the existing credit
      * note of the same idempotency key).
      *
+     * The reason is frozen as the credit note's notes (trimmed; empty is none). It is not part of
+     * the request an idempotency key names: a repeated call returns the credit note with the
+     * reason it was first requested with.
+     *
      * @param  array<array-key, mixed>|null  $lines  list<CreditLine>; null credits everything still creditable.
      * @return array{0: InvoiceDocument, 1: bool}
      */
-    public function __invoke(InvoiceDocument $origin, ?array $lines = null, ?string $idempotencyKey = null): array
+    public function __invoke(InvoiceDocument $origin, ?array $lines = null, ?string $idempotencyKey = null, ?string $reason = null): array
     {
         if (! $origin->exists) {
             throw new InvalidArgumentException(Message::get('Only an issued invoice or invoice-receipt can be credited.'));
@@ -62,6 +66,7 @@ class RequestCreditNote
         }
 
         $requested = $lines === null ? null : $this->requested($lines);
+        $reason = $reason !== null && trim($reason) !== '' ? trim($reason) : null;
         $operationKey = InvoiceDocument::operationKey(DocumentType::CreditNote, $origin, $idempotencyKey ?? (string) Str::ulid());
 
         if (strlen($operationKey) > self::MAX_OPERATION_KEY_LENGTH) {
@@ -87,7 +92,7 @@ class RequestCreditNote
         $connection = $origin->getConnection();
 
         try {
-            return $connection->transaction(function () use ($origin, $requested, $operationKey, $idempotencyKey, $companyId, $documentSetId) {
+            return $connection->transaction(function () use ($origin, $requested, $operationKey, $idempotencyKey, $reason, $companyId, $documentSetId) {
                 $current = $this->lockOrigin($origin, $companyId);
 
                 if ($idempotencyKey !== null) {
@@ -105,7 +110,7 @@ class RequestCreditNote
                 $credited = $requested ?? $this->everything($remaining);
                 $this->assertCreditable($current, $frozen, $remaining, $credited);
 
-                $invoice = $this->creditedInvoice($frozen, $credited);
+                $invoice = $this->creditedInvoice($frozen, $credited, $reason);
                 $total = $invoice->totalCents();
                 $applied = min($total, $this->openBalance($current));
 
@@ -425,11 +430,12 @@ class RequestCreditNote
     }
 
     /**
-     * The credited lines, as the origin billed them, with the credited quantities.
+     * The credited lines, as the origin billed them, with the credited quantities, and the reason
+     * as notes (not the origin's).
      *
      * @param  array<int, BigDecimal>  $credited
      */
-    private function creditedInvoice(InvoiceData $frozen, array $credited): InvoiceData
+    private function creditedInvoice(InvoiceData $frozen, array $credited, ?string $reason): InvoiceData
     {
         $lines = [];
 
@@ -438,7 +444,7 @@ class RequestCreditNote
             $lines[] = new InvoiceLine($line->name, $quantity->toFloat(), $line->unitNetPrice, $line->taxRate, $line->exemptionReason, $line->reference, $line->productId, $line->summary);
         }
 
-        return new InvoiceData($frozen->customer, $lines, $frozen->currency);
+        return new InvoiceData($frozen->customer, $lines, $frozen->currency, notes: $reason);
     }
 
     /**

@@ -151,6 +151,7 @@
     "Cancel the document in Moloni": "Anular o documento no Moloni",
     "Moloni annuls the document and it no longer counts. Moloni refuses while other documents depend on it.": "O Moloni anula o documento e este deixa de contar. O Moloni recusa enquanto outros documentos dependerem dele.",
     "Reason for cancelling": "Motivo da anulação",
+    "Reason for the credit note": "Motivo da nota de crédito",
     "The document was cancelled in Moloni.": "O documento foi anulado no Moloni.",
     "Moloni settings": "Definições do Moloni",
     "Moloni company": "Empresa do Moloni",

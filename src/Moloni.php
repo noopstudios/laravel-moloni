@@ -245,14 +245,18 @@ class Moloni
      * a failed one again, as retry() does; other lines under that key are refused. The document is
      * locked for the transaction, as for receipts, with the same deadlock rules (see receipt()).
      *
+     * $reason is sent as the credit note's notes (trimmed; empty is none). It is not part of the
+     * request a key names: a repeated call with another reason returns, or sends again, the credit
+     * note with its first reason.
+     *
      * @param  list<CreditLine>|null  $lines
      *
      * @throws InvalidArgumentException When the document or the lines cannot be credited.
      * @throws MoloniException When the settings cannot issue a credit note (Validation).
      */
-    public function creditNote(InvoiceDocument $document, ?array $lines = null, ?string $idempotencyKey = null): InvoiceDocument
+    public function creditNote(InvoiceDocument $document, ?array $lines = null, ?string $idempotencyKey = null, ?string $reason = null): InvoiceDocument
     {
-        [$credit, $created] = ($this->credits)($document, $lines, $idempotencyKey);
+        [$credit, $created] = ($this->credits)($document, $lines, $idempotencyKey, $reason);
 
         if ($created) {
             $this->dispatch($credit);

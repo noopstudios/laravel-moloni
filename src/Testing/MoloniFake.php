@@ -109,11 +109,11 @@ class MoloniFake extends Moloni
     /**
      * @param  list<CreditLine>|null  $lines
      */
-    public function creditNote(InvoiceDocument $document, ?array $lines = null, ?string $idempotencyKey = null): InvoiceDocument
+    public function creditNote(InvoiceDocument $document, ?array $lines = null, ?string $idempotencyKey = null, ?string $reason = null): InvoiceDocument
     {
         $this->useSettings();
 
-        return $this->once(fn () => parent::creditNote($document, $lines, $idempotencyKey));
+        return $this->once(fn () => parent::creditNote($document, $lines, $idempotencyKey, $reason));
     }
 
     public function reissue(InvoiceDocument $document, ?PaymentData $payment = null, ?int $dueInDays = null): InvoiceDocument
