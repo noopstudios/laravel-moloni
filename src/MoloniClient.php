@@ -30,7 +30,10 @@ class MoloniClient
     /** The only host a PDF link from Moloni may point to. */
     private const PDF_LINK_HOST = 'www.moloni.pt';
 
-    /** Bytes; a larger PDF is refused rather than held in memory. */
+    /**
+     * Bytes; a larger PDF is refused. A Content-Length above it is refused before the body is
+     * read; without one, the body is still read whole before its size is checked.
+     */
     public const MAX_PDF_BYTES = 25 * 1024 * 1024;
 
     public function __construct(private readonly MoloniConnector $connector) {}
@@ -161,11 +164,17 @@ class MoloniClient
             throw new MoloniException(Message::get('Moloni refused the PDF of the document :id.', ['id' => $documentId]), FailureType::Validation);
         }
 
+        $tooLarge = fn () => new MoloniException(Message::get('The PDF of the document :id is larger than the package accepts.', ['id' => $documentId]), FailureType::Validation);
         $length = $response->header('Content-Length');
+
+        if (is_numeric($length) && (int) $length > self::MAX_PDF_BYTES) {
+            throw $tooLarge();
+        }
+
         $body = $response->body();
 
-        if ((is_numeric($length) && (int) $length > self::MAX_PDF_BYTES) || strlen($body) > self::MAX_PDF_BYTES) {
-            throw new MoloniException(Message::get('The PDF of the document :id is larger than the package accepts.', ['id' => $documentId]), FailureType::Validation);
+        if (strlen($body) > self::MAX_PDF_BYTES) {
+            throw $tooLarge();
         }
 
         $type = strtolower($response->header('Content-Type'));

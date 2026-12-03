@@ -101,6 +101,7 @@ it('never returns what is not the PDF, nor leaks the token in the failure', func
     'a failed connection' => [fn () => fn () => throw new ConnectionException('cURL error 28: timed out for '.MoloniClient::PDF_DOWNLOAD_URL.'?action=getDownload&h='.PDF_TOKEN), FailureType::Transient],
     'a refusal' => [fn () => Http::response('forbidden '.PDF_TOKEN, 403), FailureType::Validation],
     'a PDF above the limit' => [fn () => Http::response('%PDF-1.7', 200, ['Content-Length' => (string) (MoloniClient::MAX_PDF_BYTES + 1)]), FailureType::Validation],
+    'a PDF above the limit without a Content-Length' => [fn () => Http::response(str_pad('%PDF-1.7', MoloniClient::MAX_PDF_BYTES + 1), 200, ['Content-Type' => 'application/pdf']), FailureType::Validation],
 ]);
 
 it('keeps the token out of an unfaked download in tests', function () {
