@@ -2,7 +2,7 @@
 
 All notable changes to this package are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-## 0.2.1 - Unreleased
+## 0.2.1 - 2026-12-05
 
 No breaking changes for callers. A subclass of `SettingsCheck` that overrides `readiness()` must add the new optional parameter.
 
