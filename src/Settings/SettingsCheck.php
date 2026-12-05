@@ -120,11 +120,14 @@ class SettingsCheck
     /**
      * Everything problems() reports, plus the settings that issuing documents cannot do without.
      *
+     * The default product is only needed by lines with neither a product id nor a reference, which
+     * only the caller knows it sends: with $requireDefaultProduct, its absence is a problem too.
+     *
      * Flushes the catalog cache and makes about ten Moloni requests: for explicit actions only.
      *
      * @return list<string>
      */
-    public function readiness(): array
+    public function readiness(bool $requireDefaultProduct = false): array
     {
         $problems = $this->problems();
 
@@ -145,6 +148,10 @@ class SettingsCheck
 
         if (! isset($this->settings->maturity_dates[0])) {
             $problems[] = __('No maturity date is configured for 0 days.');
+        }
+
+        if ($requireDefaultProduct && $this->settings->default_product_id === null) {
+            $problems[] = __('No default product is configured, so lines without a product or reference cannot be issued.');
         }
 
         return array_values(array_unique($problems));

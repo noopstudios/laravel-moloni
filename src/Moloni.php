@@ -3,10 +3,12 @@
 namespace Noop\Moloni;
 
 use Carbon\CarbonImmutable;
+use Illuminate\Database\Connection;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Collection;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\UniqueConstraintViolationException;
+use Illuminate\Foundation\Testing\DatabaseTransactionsManager as TestingTransactionsManager;
 use Illuminate\Support\Facades\Event;
 use InvalidArgumentException;
 use LogicException;
@@ -22,6 +24,7 @@ use Noop\Moloni\Enums\DocumentStatus;
 use Noop\Moloni\Enums\DocumentType;
 use Noop\Moloni\Enums\FailureType;
 use Noop\Moloni\Events\DocumentVoided;
+use Noop\Moloni\Exceptions\DocumentBeingProcessed;
 use Noop\Moloni\Exceptions\MoloniException;
 use Noop\Moloni\Jobs\IssueDocument;
 use Noop\Moloni\Models\InvoiceDocument;
@@ -134,10 +137,10 @@ class Moloni
      * once the pro-forma is cancelled or fully converted: the document then fails.
      *
      * Converting again while the conversion is live returns it, even with another payment or term;
-     * a truly concurrent second call may instead be refused as being processed (Validation). A
-     * pro-forma whose conversion failed or was voided can be converted again; one whose invoiceable
-     * has another live invoice or invoice-receipt cannot. The document takes the pro-forma's
-     * reference.
+     * a truly concurrent second call may instead be refused as being processed
+     * (DocumentBeingProcessed). A pro-forma whose conversion failed or was voided can be converted
+     * again; one whose invoiceable has another live invoice or invoice-receipt cannot. The document
+     * takes the pro-forma's reference.
      *
      * @throws MoloniException When the pro-forma cannot be converted or the settings cannot issue the document (Validation).
      */
@@ -504,7 +507,8 @@ class Moloni
      * Moloni has nothing that could be it, and leaves it unknown, with its error, when the answer
      * is still ambiguous or cannot be read.
      *
-     * @throws MoloniException When the document is not unknown, or is being processed (Validation).
+     * @throws DocumentBeingProcessed When another request holds the document (Validation, transient).
+     * @throws MoloniException When the document is not unknown (Validation).
      */
     public function reconcile(InvoiceDocument $document): void
     {
@@ -535,8 +539,13 @@ class Moloni
      * outcome is read back; when Moloni does not show it cancelled, the Unknown is rethrown with
      * the document unchanged, and cancelling again is safe.
      *
+     * In tests, the transaction RefreshDatabase or DatabaseTransactions wraps the test in is not
+     * counted, and `moloni.allow_transactions_in_tests` exempts every transaction (see
+     * insideHostTransaction()).
+     *
      * @throws InvalidArgumentException When the reason is empty.
      * @throws LogicException When called inside a database transaction.
+     * @throws DocumentBeingProcessed When another request holds the document or its cancellation (Validation, transient).
      * @throws MoloniException When the document cannot be cancelled (Validation) or the outcome is uncertain (Unknown).
      */
     public function cancel(InvoiceDocument $document, string $reason): InvoiceDocument
@@ -545,7 +554,7 @@ class Moloni
             throw new InvalidArgumentException(Message::get('A cancellation needs a reason.'));
         }
 
-        if ($document->getConnection()->transactionLevel() > 0) {
+        if ($this->insideHostTransaction($document->getConnection())) {
             throw new LogicException('Moloni::cancel() calls Moloni, so it cannot run inside a database transaction.');
         }
 
@@ -556,7 +565,7 @@ class Moloni
             $cancelling = IssueDocument::cancelLockFor($document);
 
             if (! $cancelling->get()) {
-                throw new MoloniException(__('The document :reference is being processed; try again in a moment.', ['reference' => $document->reference]), FailureType::Validation);
+                throw new DocumentBeingProcessed($document->reference);
             }
 
             try {
@@ -750,6 +759,34 @@ class Moloni
     }
 
     /**
+     * Whether the caller opened a transaction on $connection. Outside tests, any open transaction
+     * counts, whatever the configuration. In tests, `moloni.allow_transactions_in_tests` exempts
+     * them all; otherwise only the transactions RefreshDatabase or DatabaseTransactions wrap the
+     * test in are left out: their testing manager leaves them out of callbackApplicableTransactions().
+     */
+    private function insideHostTransaction(Connection $connection): bool
+    {
+        if (! app()->runningUnitTests()) {
+            return $connection->transactionLevel() > 0;
+        }
+
+        if ((bool) config('moloni.allow_transactions_in_tests', false)) {
+            return false;
+        }
+
+        $manager = app('db.transactions');
+        $wrapping = 0;
+
+        if ($manager instanceof TestingTransactionsManager) {
+            $name = $connection->getName();
+            $wrapping = $manager->getPendingTransactions()->where('connection', $name)->count()
+                - $manager->callbackApplicableTransactions()->where('connection', $name)->count();
+        }
+
+        return $connection->transactionLevel() > $wrapping;
+    }
+
+    /**
      * Runs $callback holding the document's lock, the one the issuing job holds while it works,
      * and releases it before anything is dispatched.
      *
@@ -763,7 +800,7 @@ class Moloni
         $lock = IssueDocument::lockFor($document);
 
         if (! $lock->get()) {
-            throw new MoloniException(__('The document :reference is being processed; try again in a moment.', ['reference' => $document->reference]), FailureType::Validation);
+            throw new DocumentBeingProcessed($document->reference);
         }
 
         try {

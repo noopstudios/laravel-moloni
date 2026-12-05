@@ -4,7 +4,11 @@ namespace Noop\Moloni\Enums;
 
 enum FailureType: string
 {
-    /** Moloni rejected the input; retrying the same request will fail again. */
+    /**
+     * Moloni or the package rejected the input; retrying the same request will fail again. The one
+     * exception is DocumentBeingProcessed, a Validation that may succeed in a moment (see
+     * MoloniException::isTransient()).
+     */
     case Validation = 'validation';
 
     /** The credentials, token or company access were refused. */

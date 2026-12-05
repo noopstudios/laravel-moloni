@@ -80,7 +80,7 @@ As credenciais e as opções são lidas por `config/moloni.php`.
 | `MOLONI_VIES_URL` | `https://ec.europa.eu/taxation_customs/vies/rest-api` | URL base da API REST do VIES. |
 | `MOLONI_VIES_TIMEOUT` | `5` | Timeout, em segundos, dos pedidos ao VIES, mantido entre 1 e 10. |
 
-Duas opções de `config/moloni.php` não vêm do `.env`: `tax_rule` (a classe que decide o IVA, ver abaixo) e `permissions` (ver [Permissões](#permissões)).
+Três opções de `config/moloni.php` não vêm do `.env`: `tax_rule` (a classe que decide o IVA, ver abaixo), `permissions` (ver [Permissões](#permissões)) e `allow_transactions_in_tests` (por omissão `false`; ver [Testar com `Moloni::fake()`](#testar-com-molonifake)).
 
 ```dotenv
 MOLONI_CLIENT_ID=
@@ -110,7 +110,10 @@ O mesmo teste corre na linha de comandos, útil em deploys e em CI:
 
 ```bash
 php artisan moloni:check   # código de saída 1 se houver problemas
+php artisan moloni:check --require-default-product
 ```
+
+**Produto predefinido.** O produto predefinido só é usado pelas linhas sem `productId` nem `reference`, e só a aplicação sabe se as envia; por isso a verificação só confirma que o produto existe quando está configurado. Uma aplicação cujas linhas podem não ter produto nem referência pede também que a falta dele seja um problema: `app(SettingsCheck::class)->readiness(requireDefaultProduct: true)` ou `moloni:check --require-default-product`. Sem o argumento (o ecrã do Filament e o `moloni:check` simples), nada muda.
 
 **Sem Filament** não há ecrã de definições: preenchem-se em código com a classe `Noop\Moloni\Settings\MoloniSettings` (por exemplo num seeder ou num comando do projeto) e confirmam-se com `php artisan moloni:check`, que faz a mesma verificação do ecrã. Os ids são os do Moloni (empresa, séries, métodos de pagamento, datas de vencimento, etc.):
 
@@ -321,10 +324,13 @@ Passe sempre uma chave de idempotência quando a nota de crédito reage a um eve
 ### Anular (cancelar no Moloni)
 
 ```php
+use Noop\Moloni\Exceptions\DocumentBeingProcessed;
 use Noop\Moloni\Exceptions\MoloniException;
 
 try {
     Moloni::cancel($document, 'Emitida por engano');
+} catch (DocumentBeingProcessed $e) {
+    // Outro pedido tem o documento (o job de emissão, outra anulação): tente daqui a pouco.
 } catch (MoloniException $e) {
     // $e->type === FailureType::Validation: o Moloni recusou, ou há documentos dependentes.
     // $e->getMessage() inclui a razão dada pelo Moloni.
@@ -334,7 +340,7 @@ try {
 - Anula-se um documento `issued` de qualquer tipo (fatura, fatura-recibo, recibo, nota de crédito, pró-forma), ou um documento `superseded` que chegou ao Moloni antes de ser reemitido (tem id do Moloni e continua válido lá). O documento passa a `voided`, deixa de contar, liberta o lugar de fatura viva e liberta o que liquidava; `DocumentVoided` dispara também para um documento substituído.
 - **Não anula em cascata.** Um documento com recibos, notas de crédito ou conversões vivas é recusado sem chamar o Moloni; anule primeiro esses ou emita uma nota de crédito.
 - Quando o Moloni recusa, o documento fica como estava e não se emite nada no lugar dele (por exemplo, uma nota de crédito): decida o passo seguinte.
-- É **síncrono** (chama o Moloni com o lock do documento) e **não pode ser chamado dentro de uma transação de base de dados**: lança `LogicException`. Um resultado incerto é confirmado no Moloni; se não aparecer anulado, lança-se a exceção `Unknown` com o documento inalterado, e voltar a anular é seguro.
+- É **síncrono** (chama o Moloni com o lock do documento) e **não pode ser chamado dentro de uma transação de base de dados**: lança `LogicException` (nos testes, a transação que envolve cada teste não conta; ver [Testar com `Moloni::fake()`](#testar-com-molonifake)). Um resultado incerto é confirmado no Moloni; se não aparecer anulado, lança-se a exceção `Unknown` com o documento inalterado, e voltar a anular é seguro.
 - A razão não pode estar vazia (`InvalidArgumentException`).
 
 ### Reemitir
@@ -434,6 +440,8 @@ Estão "vivos" `pending`, `issuing`, `issued` e `unknown`.
 | `transient` | Nada mudou no Moloni; pode repetir-se com segurança. |
 | `unknown` | Uma escrita pode ou não ter sido aplicada: nunca repetir sem reconciliar. |
 
+**Documento a ser processado.** Quando outro pedido tem o documento (o job de emissão, uma retentativa, uma reemissão, uma reconciliação ou a sua anulação), o pacote recusa com `Noop\Moloni\Exceptions\DocumentBeingProcessed` ("The document … is being processed; try again in a moment."). Estende `MoloniException` e o tipo continua `Validation`, como antes, mas nada foi enviado ao Moloni e o mesmo pedido pode passar daqui a pouco. Distinga-a com `$e instanceof DocumentBeingProcessed` ou `$e->isTransient()`, nunca pelo texto da mensagem. `MoloniException::isTransient()` é `true` para `transient` e para esta recusa, e `false` para os outros tipos (`unknown` nunca se repete sem reconciliar).
+
 A coluna `error_type` pode também guardar `total_mismatch` e `readback_failed` (o documento está emitido, mas o total diferiu ou o número/total não puderam ser lidos de volta; o `moloni:recover` repara o segundo), `readback_abandoned`, `company_changed` (a empresa configurada mudou depois do pedido), `job_failed` e `ambiguous_reconciliation`. A mensagem fica em `error_message`.
 
 **Retentativas.** Antes do envio, as falhas que podem passar (ligação, escritas de cliente ou produto incertas) repetem-se com intervalos de 60, 300 e 900 segundos, até 3 tentativas. Um envio cujo resultado é incerto nunca se repete no job: o documento fica `unknown`.
@@ -512,6 +520,7 @@ it('handles a lost answer', function () {
 - Os pedidos são validados, registados e congelados como de costume, e a linha é emitida de imediato: sem HTTP, sem fila, sem credenciais Moloni e sem definições configuradas (o fake traz as suas). Os eventos do pacote disparam. Os números dos documentos são `FAKE/{id}` a partir de 1000, `pdfLink()` devolve uma ligação fictícia e `pdfBytes()` um PDF mínimo fixo. `adopt()` corre a lógica real e lê `documents/getOne` por HTTP: simule-o com `Http::fake()`.
 - Asserções: `assertIssued(DocumentType $type, ?Closure $callback = null)`, `assertNothingIssued()` e `assertIssuedCount(int $n)`.
 - `failNext(FailureType $type)` faz o **pedido seguinte** terminar como o fluxo real o deixaria (`Unknown` fica `unknown`; os outros tipos ficam `failed`) e dispara `DocumentFailed`. Só afeta esse pedido; um pedido que devolva um documento já existente ou que seja recusado também o consome.
+- **Transações.** `Moloni::cancel()` recusa correr dentro de uma transação (também no fake). Nos testes, a transação com que o `RefreshDatabase` ou o `DatabaseTransactions` envolve cada teste é sempre ignorada; uma transação aberta pela aplicação continua a lançar a `LogicException`, como em produção. Com `config(['moloni.allow_transactions_in_tests' => true])` os testes ignoram todas as transações. Fora dos testes a opção não tem efeito. A predefinição (`false`) é a mais estrita; a opção com o mesmo nome do `laravel-eupago` tem `true` por omissão.
 - Limites: o fake não fala com o Moloni, por isso não valida impostos, isenções, clientes nem produtos; `cancel()` não anula nada no Moloni; e não simula retentativas nem reconciliação real (`reconcile()` volta a emitir a linha). O fake substitui o binding de `MoloniSettings` por um objeto próprio, mas as verificações do pacote continuam a ler a tabela de definições, pelo que **a tabela `settings` do spatie tem de existir** na base de dados de testes (corra as migrações).
 
 ## Fila e infraestrutura

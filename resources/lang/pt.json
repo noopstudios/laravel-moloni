@@ -262,5 +262,6 @@
     "Moloni has documents acting on :reference that are not adopted yet: adopt them before issuing a credit note.": "O Moloni tem documentos sobre :reference que ainda não foram adotados: adote-os antes de emitir uma nota de crédito.",
     "The document :document was adopted with lines the package cannot credit; credit it in Moloni.": "O documento :document foi adotado com linhas que o pacote não consegue creditar; credite-o no Moloni.",
     "The invoiceable of an adopted document must be a saved model.": "A origem de um documento adotado tem de ser um modelo guardado.",
-    "The total of a known document cannot be negative.": "O total de um documento conhecido não pode ser negativo."
+    "The total of a known document cannot be negative.": "O total de um documento conhecido não pode ser negativo.",
+    "No default product is configured, so lines without a product or reference cannot be issued.": "Não está configurado nenhum artigo predefinido, pelo que as linhas sem artigo nem referência não podem ser emitidas."
 }
