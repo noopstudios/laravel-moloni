@@ -18,6 +18,7 @@ use Noop\Moloni\Enums\FailureType;
 use Noop\Moloni\Events\DocumentFailed;
 use Noop\Moloni\Events\DocumentIssued;
 use Noop\Moloni\Events\DocumentVoided;
+use Noop\Moloni\Exceptions\DocumentBeingProcessed;
 use Noop\Moloni\Facades\Moloni;
 use Noop\Moloni\Models\InvoiceDocument;
 use Noop\Moloni\Models\InvoiceDocumentLink;
@@ -291,16 +292,25 @@ it('never calls Moloni inside a database transaction', function () {
     Http::assertNothingSent();
 });
 
-it('refuses to cancel a document being processed', function () {
+it('refuses to cancel a document being processed, as a transient Validation', function (string $lockName) {
     Http::fake();
     $document = cxIssued();
-    $lock = Cache::lock("moloni-doc-{$document->id}", 150);
+    $lock = Cache::lock("{$lockName}-{$document->id}", 150);
     $lock->get();
 
-    expect(catchMoloniException(fn () => Moloni::cancel($document, 'Order cancelled'))->type)->toBe(FailureType::Validation);
+    $e = catchMoloniException(fn () => Moloni::cancel($document, 'Order cancelled'));
+
+    expect($e)->toBeInstanceOf(DocumentBeingProcessed::class)
+        ->and($e->type)->toBe(FailureType::Validation)
+        ->and($e->isTransient())->toBeTrue()
+        ->and($e->getMessage())->toBe('The document #ORDER-1 is being processed; try again in a moment.')
+        ->and($document->fresh()?->status)->toBe(DocumentStatus::Issued);
     Http::assertNothingSent();
     $lock->release();
-});
+})->with([
+    'held by its issuing job' => 'moloni-doc',
+    'held by its cancellation' => 'moloni-cancel',
+]);
 
 it('refuses a receipt, credit note or conversion while the document is being cancelled', function (DocumentType $type, Closure $request) {
     Http::fake();
@@ -311,8 +321,10 @@ it('refuses a receipt, credit note or conversion while the document is being can
 
     $e = catchMoloniException(fn () => $request($document));
 
-    expect($e->type)->toBe(FailureType::Validation)
-        ->and($e->getMessage())->toContain('being processed')
+    expect($e)->toBeInstanceOf(DocumentBeingProcessed::class)
+        ->and($e->type)->toBe(FailureType::Validation)
+        ->and($e->isTransient())->toBeTrue()
+        ->and($e->getMessage())->toBe('The document GR/8 is being processed; try again in a moment.')
         ->and(InvoiceDocument::count())->toBe(1)
         ->and(InvoiceDocumentLink::count())->toBe(0);
     Queue::assertNothingPushed();

@@ -28,6 +28,7 @@ use Noop\Moloni\Enums\DocumentType;
 use Noop\Moloni\Enums\FailureType;
 use Noop\Moloni\Events\DocumentFailed;
 use Noop\Moloni\Events\DocumentIssued;
+use Noop\Moloni\Exceptions\DocumentBeingProcessed;
 use Noop\Moloni\Exceptions\MoloniException;
 use Noop\Moloni\Models\InvoiceDocument;
 use Noop\Moloni\Moloni;
@@ -131,9 +132,9 @@ class IssueDocument implements ShouldBeUnique, ShouldQueue
     }
 
     /**
-     * Refuses (Validation) to create a document acting on $document (a receipt, credit note or
-     * conversion) while it is being cancelled. The caller must already hold the row lock, so a
-     * cancellation that starts later sees what this caller commits. Only the cancellation's own
+     * Refuses (DocumentBeingProcessed) to create a document acting on $document (a receipt, credit
+     * note or conversion) while it is being cancelled. The caller must already hold the row lock, so
+     * a cancellation that starts later sees what this caller commits. Only the cancellation's own
      * lock counts: the document's lock is held by its issuing job too, also while DocumentIssued
      * listeners run.
      */
@@ -142,9 +143,7 @@ class IssueDocument implements ShouldBeUnique, ShouldQueue
         $lock = self::cancelLockFor($document);
 
         if (! $lock->get()) {
-            throw new MoloniException(Message::get('The document :reference is being processed; try again in a moment.', [
-                'reference' => $document->document_number ?? $document->reference,
-            ]), FailureType::Validation);
+            throw new DocumentBeingProcessed($document->document_number ?? $document->reference);
         }
 
         $lock->release();
@@ -708,7 +707,7 @@ class IssueDocument implements ShouldBeUnique, ShouldQueue
      */
     private function failBeforeInsert(InvoiceDocument $document, MoloniException $e, bool $absentInMoloni): void
     {
-        $retryable = in_array($e->type, [FailureType::Transient, FailureType::Unknown], true);
+        $retryable = $e->isTransient() || $e->type === FailureType::Unknown;
 
         if ($retryable && $document->attempts < $this->tries) {
             throw $e;

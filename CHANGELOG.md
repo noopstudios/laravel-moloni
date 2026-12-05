@@ -2,6 +2,21 @@
 
 All notable changes to this package are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## 0.2.1 - Unreleased
+
+No breaking changes for callers. A subclass of `SettingsCheck` that overrides `readiness()` must add the new optional parameter.
+
+### Added
+
+- `moloni.allow_transactions_in_tests` (default `false`): see Changed. When `true`, tests ignore every transaction around `Moloni::cancel()`. It has no effect outside tests (`app()->runningUnitTests()`). The same key in laravel-eupago defaults to `true`.
+- `Noop\Moloni\Exceptions\DocumentBeingProcessed`, a `MoloniException` thrown when another request holds the document or its cancellation ("The document … is being processed; try again in a moment."). Its type stays `FailureType::Validation` and its message is unchanged, so existing checks keep working; no `FailureType` case was added, so `match` expressions over it stay exhaustive.
+- `MoloniException::isTransient(): bool`: `true` for `FailureType::Transient` and for `DocumentBeingProcessed`. The issuing job's retry check uses it.
+- `SettingsCheck::readiness(bool $requireDefaultProduct = false)` and `moloni:check --require-default-product`: also report a missing default product, which lines with neither a product id nor a reference need. Without the argument nothing changes.
+
+### Changed
+
+- In tests, `Moloni::cancel()` no longer counts the transaction that `RefreshDatabase` or `DatabaseTransactions` wraps each test in; a transaction the application opens still throws the `LogicException`. A host test that expected `LogicException` from a bare `cancel()` under one of those traits now reaches Moloni (or the fake). Outside tests, any open transaction is still refused.
+
 ## 0.2.0 - 2026-12-03
 
 Breaking: `Moloni::creditNote()` gains a parameter, so a subclass overriding it must follow.

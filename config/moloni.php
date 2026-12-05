@@ -90,6 +90,21 @@ return [
 
     /*
     |--------------------------------------------------------------------------
+    | Transactions in tests
+    |--------------------------------------------------------------------------
+    |
+    | Moloni::cancel() refuses to run inside a database transaction. In tests,
+    | the transaction RefreshDatabase or DatabaseTransactions wraps each test
+    | in is always ignored; any transaction the application opened still makes
+    | cancel() throw. When true, tests ignore every transaction. Outside tests
+    | this setting does nothing: any open transaction is refused.
+    |
+    */
+
+    'allow_transactions_in_tests' => false,
+
+    /*
+    |--------------------------------------------------------------------------
     | Tax rule
     |--------------------------------------------------------------------------
     |

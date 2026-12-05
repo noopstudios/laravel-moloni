@@ -262,6 +262,34 @@ it('reports the settings that issuing needs when they are left empty', function 
         ->and(Artisan::output())->toContain('No payment method is configured.');
 });
 
+it('reports a missing default product only when the caller requires one', function () {
+    configureEverything();
+    useMoloniSettings(['default_product_id' => null]);
+    fakeMoloniCatalog();
+    $missing = 'No default product is configured, so lines without a product or reference cannot be issued.';
+
+    expect(app(SettingsCheck::class)->readiness())->toBe([])
+        ->and(app(SettingsCheck::class)->readiness(requireDefaultProduct: true))->toBe([$missing]);
+
+    expect(Artisan::call('moloni:check'))->toBe(0);
+    expect(Artisan::call('moloni:check', ['--require-default-product' => true]))->toBe(1)
+        ->and(Artisan::output())->toContain($missing);
+});
+
+it('accepts a configured default product when the caller requires one', function () {
+    configureEverything();
+    fakeMoloniCatalog();
+
+    expect(app(SettingsCheck::class)->readiness(requireDefaultProduct: true))->toBe([]);
+    expect(Artisan::call('moloni:check', ['--require-default-product' => true]))->toBe(0);
+});
+
+it('reports only the missing company when a default product is required without one', function () {
+    fakeMoloniCatalog();
+
+    expect(app(SettingsCheck::class)->readiness(requireDefaultProduct: true))->toBe(['No Moloni company is configured.']);
+});
+
 it('reports a missing company once in readiness', function () {
     fakeMoloniCatalog();
 
