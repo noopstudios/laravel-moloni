@@ -6,10 +6,12 @@ use Brick\Math\BigDecimal;
 use Brick\Math\RoundingMode;
 use Carbon\CarbonImmutable;
 use Closure;
+use Noop\Moloni\Catalog\MoloniCatalog;
 use Noop\Moloni\Contracts\Platform;
 use Noop\Moloni\Data\AdoptableDocument;
 use Noop\Moloni\Data\Reconciliation;
 use Noop\Moloni\Data\RemoteDocument;
+use Noop\Moloni\Enums\CatalogList;
 use Noop\Moloni\Enums\DocumentType;
 use Noop\Moloni\Models\InvoiceDocument;
 use Noop\Moloni\MoloniClient;
@@ -76,6 +78,21 @@ class ClassicPlatform implements Platform
     public function pdfBytes(DocumentType $type, int $documentId): string
     {
         return $this->client()->pdf($documentId);
+    }
+
+    public function settingsProblems(): array
+    {
+        return app(SettingsProblems::class)->problems();
+    }
+
+    public function catalogOptions(CatalogList $list): array
+    {
+        return app(CatalogOptions::class)->for($list);
+    }
+
+    public function flushCatalog(): void
+    {
+        app(MoloniCatalog::class)->flush();
     }
 
     private function client(): MoloniClient

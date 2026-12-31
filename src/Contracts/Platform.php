@@ -8,6 +8,7 @@ use Closure;
 use Noop\Moloni\Data\AdoptableDocument;
 use Noop\Moloni\Data\Reconciliation;
 use Noop\Moloni\Data\RemoteDocument;
+use Noop\Moloni\Enums\CatalogList;
 use Noop\Moloni\Enums\DocumentType;
 use Noop\Moloni\Exceptions\MoloniException;
 use Noop\Moloni\Models\InvoiceDocument;
@@ -117,4 +118,25 @@ interface Platform
      * @throws MoloniException
      */
     public function pdfBytes(DocumentType $type, int $documentId): string;
+
+    /**
+     * What is wrong with what is configured: the login, the company and every configured id must
+     * exist in the platform, and every value must be well formed. Settings left empty are not
+     * problems. Reads the platform anew, so only for explicit actions.
+     *
+     * @return list<string> One translated message per problem.
+     */
+    public function settingsProblems(): array;
+
+    /**
+     * A list to choose settings from, cached: the value to store in the settings => its label.
+     *
+     * @return array<int|string, string>
+     *
+     * @throws MoloniException
+     */
+    public function catalogOptions(CatalogList $list): array;
+
+    /** Makes the next reads of the lists ask the platform again. */
+    public function flushCatalog(): void;
 }
