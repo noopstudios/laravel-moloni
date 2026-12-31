@@ -2,9 +2,11 @@
 
 namespace Noop\Moloni\Contracts;
 
+use Carbon\CarbonImmutable;
 use Noop\Moloni\Data\RemoteDocument;
 use Noop\Moloni\Enums\DocumentType;
 use Noop\Moloni\Exceptions\MoloniException;
+use Noop\Moloni\Models\InvoiceDocument;
 
 /**
  * The Moloni platform this installation issues through (`moloni.platform`), one per installation.
@@ -21,6 +23,34 @@ interface Platform
 {
     /** The value of invoice_documents.platform for the documents it issues. */
     public function key(): string;
+
+    /**
+     * Resolves what the document needs (customer, products, taxes) and builds what insert() sends,
+     * from the row's frozen request. Nothing of the document itself is written.
+     *
+     * It sets customer_id, customer_number and due_at on the row as it learns them, without saving:
+     * the caller keeps them even when a later step fails.
+     *
+     * A credit note is associated with its origin for the value the platform expects: classic takes
+     * what the credit note takes off the origin's debt (the frozen applied_cents), Moloni ON the
+     * credit note's total.
+     *
+     * @param  CarbonImmutable  $today  The date of the document.
+     * @return array<string, mixed> Only for insert(): its shape is the platform's own.
+     *
+     * @throws MoloniException
+     */
+    public function prepare(InvoiceDocument $document, CarbonImmutable $today): array;
+
+    /**
+     * Issues what prepare() built and returns the document's id. Never retried by the platform: an
+     * outcome it cannot be sure of, also a confirmation without an id, is Unknown.
+     *
+     * @param  array<string, mixed>  $prepared
+     *
+     * @throws MoloniException Transient only when nothing was sent.
+     */
+    public function insert(DocumentType $type, array $prepared): int;
 
     /**
      * Reads a document back after it was issued or cancelled.

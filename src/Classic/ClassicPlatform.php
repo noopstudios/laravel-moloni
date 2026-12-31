@@ -2,9 +2,11 @@
 
 namespace Noop\Moloni\Classic;
 
+use Carbon\CarbonImmutable;
 use Noop\Moloni\Contracts\Platform;
 use Noop\Moloni\Data\RemoteDocument;
 use Noop\Moloni\Enums\DocumentType;
+use Noop\Moloni\Models\InvoiceDocument;
 use Noop\Moloni\MoloniClient;
 
 /**
@@ -17,6 +19,16 @@ class ClassicPlatform implements Platform
     public function key(): string
     {
         return self::KEY;
+    }
+
+    public function prepare(InvoiceDocument $document, CarbonImmutable $today): array
+    {
+        return app(InsertPayload::class)->for($document, $today);
+    }
+
+    public function insert(DocumentType $type, array $prepared): int
+    {
+        return $this->client()->insert($type, $prepared);
     }
 
     public function document(DocumentType $type, int $documentId): RemoteDocument
