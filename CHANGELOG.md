@@ -10,12 +10,12 @@ In doubt, the package now leaves a document `unknown` in cases where it adopted 
 
 ### Fixed
 
-- A document found in Moloni is not adopted while a lost document of another invoiceable, with the same reference, document set and Moloni customer, could be its owner: it stays `unknown` until that one is reconciled. Customers without a tax number, name, address or email share Moloni's generic final consumer, so one order could take the invoice of another, which was then issued again. This only affects projects whose references repeat.
+- A document found in Moloni is not adopted while another invoiceable has a lost document, or one still being issued, with the same reference, document set and Moloni customer, that could be its owner. The request becomes `unknown`; once the other one is resolved, `Moloni::reconcile()` settles it. Customers without a tax number, name, address or email share Moloni's generic final consumer, so one order could take the invoice of another, which was then issued again. This only affects projects whose references repeat.
 - A lost credit note is only adopted when the one found in Moloni credits exactly the expected document. One of another invoice of the same customer, with the same reference, document set and total, could be taken for it.
-- An invoice or invoice-receipt found in Moloni by a request that did not know its Moloni customer yet, such as a reissue, records the customer of the document found. Receipts on it were refused before ("has no Moloni customer").
+- An invoice or invoice-receipt found in Moloni by a request that did not know its Moloni customer yet, such as a reissue, records the customer of the document found. Receipts on it were refused before ("has no Moloni customer"), and still are on documents an earlier version recovered without it.
 - The reissue of a lost document for the same customer keeps the Moloni customer of the lost one to look for it. For a final consumer without a creation date it could stay `unknown` around New Year, as the year is part of the customer number.
 - `Moloni::reissue()` refuses (`Validation`) an `unknown` document whose Moloni id is already saved, which could be issued twice. `Moloni::reconcile()` it first: that only reads it from Moloni, and it becomes `issued`.
-- A document that was never sent no longer becomes `unknown`, or waits with Moloni ON, because of a lost document of another invoiceable with the same reference.
+- A document that was never sent and cannot be looked for (Moloni refuses or does not answer, or the configured company or platform changed) becomes `failed`, no longer `unknown`, when the superseded lost document with its reference is of another invoiceable. With Moloni ON it no longer waits for that one either.
 
 ## 0.3.0 - 2026-12-31
 
@@ -41,7 +41,7 @@ No public method, data class, enum case, event, setting or configuration key was
 |---|---|
 | takes a `failed` reissue to mean that nothing was issued | The reissue of a lost document that cannot be looked for is now `unknown`, not `failed`. Handle it as any other `unknown` document: `Moloni::reconcile()`. |
 | reissues an `unknown` document after its company, document set or `invoiceReference()` changed | `Moloni::reissue()` now throws a `MoloniException` (`Validation`). Reconcile the lost document first, with the settings it was requested with. |
-| shares a document set with another application, or repeats references | A lost document of a final consumer is only recognised by that customer's own number, and otherwise stays `unknown`. Another customer's document could be taken for it before. Customers without any data share Moloni's generic customer, so they are only told apart since 0.3.1. |
+| shares a document set with another application, or repeats references | A lost document of a final consumer is only recognised by that customer's own number, and otherwise stays `unknown`. Another customer's document could be taken for it before. Customers without any data share Moloni's generic customer, so this does not tell them apart: one of these documents issued by another application, with the same reference and total, can still be taken for the lost one. |
 | builds `Moloni`, `SettingsCheck`, `AdoptDocument` or `ReconcileDocument` with `new`, or extends one with its own constructor | Their constructors changed. Resolve them from the container. |
 | calls `InvoiceLine::lineTaxCents()` or `InvoiceData::totalCents()` without a booted Laravel application (a plain PHPUnit test, a script) | They now ask the container for the configured platform and throw a `BindingResolutionException` without it. Boot the application, e.g. with Laravel's `TestCase`. |
 | calls or overrides `IssueDocument::handle()` | Its parameters changed. Let the container call it: `app()->call([$job, 'handle'])`, or dispatch the job. |
@@ -70,7 +70,7 @@ Only with Moloni ON:
 
 ### Fixed
 
-- Recovering a lost document of a final consumer could take another final consumer's document with the same reference, document set and total. It must now have that customer's own number. Customers without any data share one number: see 0.3.1.
+- Recovering a lost document of a final consumer could take another final consumer's document with the same reference, document set and total. It must now have that customer's own number. Customers without any data share one number, so this did not cover them: 0.3.1 does, between documents of the same installation.
 
 ## 0.2.1 - 2026-12-05
 

@@ -562,6 +562,20 @@ it('does not take the lost document of another order for its own', function (str
         ->and($ledger->inserts)->toBe(2);
 })->with(FakeLedger::platforms())->with(['the generic customer' => [true], 'one customer' => [false]]);
 
+it('does not take the document another order is still issuing', function (string $platform) {
+    $ledger = FakeLedger::open($platform);
+    Order::$referenceUsing = fn () => 'SAME';
+    $ledger->loseNextAnswer();
+    $first = Moloni::invoice(psOrder());
+    $first->fill(['status' => DocumentStatus::Issuing])->save();
+
+    $second = Moloni::invoice(psOrder());
+
+    expect($second->status)->toBe(DocumentStatus::Unknown)
+        ->and($second->document_id)->toBeNull()
+        ->and($ledger->inserts)->toBe(1);
+})->with(FakeLedger::platforms());
+
 it('does not take the document a superseded one of another order may have left', function (string $platform) {
     $ledger = FakeLedger::open($platform);
     Order::$referenceUsing = fn () => 'SAME';
