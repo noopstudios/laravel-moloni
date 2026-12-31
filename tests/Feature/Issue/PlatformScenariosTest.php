@@ -358,12 +358,16 @@ it('never acts on the documents of the other platform', function (string $platfo
         ->and(InvoiceDocument::query()->openForVat('509999999')->count())->toBe(0);
 })->with(FakeLedger::platforms());
 
-it('does not reissue a lost document once its document set was changed', function (string $platform) {
+it('does not reissue a lost document once its document set or reference was changed', function (string $platform, bool $set) {
     $ledger = FakeLedger::open($platform);
     $ledger->loseNextAnswer();
     $document = Moloni::invoice(psOrder());
-    $sets = app(MoloniSettings::class)->document_sets;
-    useMoloniSettings(['document_sets' => [...$sets, 'invoice' => 45]]);
+
+    if ($set) {
+        useMoloniSettings(['document_sets' => [...app(MoloniSettings::class)->document_sets, 'invoice' => 45]]);
+    } else {
+        Order::$referenceUsing = fn () => 'RENUMBERED';
+    }
 
     expect(fn () => Moloni::reissue($document))->toThrow(MoloniException::class, 'Reconcile it before reissuing it')
         ->and($document->refresh()->status)->toBe(DocumentStatus::Unknown);
@@ -372,4 +376,4 @@ it('does not reissue a lost document once its document set was changed', functio
 
     expect($document->refresh()->status)->toBe(DocumentStatus::Issued)
         ->and($ledger->inserts)->toBe(1);
-})->with(FakeLedger::platforms());
+})->with(FakeLedger::platforms())->with(['document set' => [true], 'reference' => [false]]);

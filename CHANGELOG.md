@@ -16,7 +16,7 @@ All notable changes to this package are documented here. The format follows [Kee
 ### Changed
 
 - `InvoiceData` and `InvoiceLine` totals follow the configured platform's VAT rounding (unchanged on classic).
-- `Moloni::reissue()` refuses an unknown document whose document set is not the one now configured, on either platform: the new document was only looked for in the new set, so the lost one could be issued twice. Reconcile it first.
+- `Moloni::reissue()` refuses an unknown document whose document set or reference is not the one a new document would have, on either platform: the lost one was only looked for by the new ones, so the lost one could be issued twice. Reconcile it first.
 - `InvoiceDocument::openForVat()` only returns documents of the configured platform.
 - With Moloni ON, `Moloni::pdfLink()` throws, as there are no links, and `DownloadPdfAction` serves the PDF through the application.
 

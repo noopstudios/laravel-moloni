@@ -435,9 +435,10 @@ class Moloni
                     $this->assertReissuable($old);
                     $this->assertNothingDependsOn($old);
 
-                    // It may exist in Moloni, and the new one is only looked for in its own document set.
-                    if ($old->status === DocumentStatus::Unknown && $old->document_id === null && $old->document_set_id !== $attributes['document_set_id']) {
-                        throw new MoloniException(__('The document :reference may exist in Moloni in another document set than the one now configured. Reconcile it before reissuing it.', ['reference' => $old->reference]), FailureType::Validation);
+                    // It may exist in Moloni, and the new one is only looked for by its own reference and document set.
+                    if ($old->status === DocumentStatus::Unknown && $old->document_id === null
+                        && ($old->document_set_id !== $attributes['document_set_id'] || $old->reference !== $attributes['reference'])) {
+                        throw new MoloniException(__('The document :reference may exist in Moloni, and its reference or document set is no longer the one a new document would have. Reconcile it before reissuing it.', ['reference' => $old->reference]), FailureType::Validation);
                     }
 
                     $old->status = DocumentStatus::Superseded;

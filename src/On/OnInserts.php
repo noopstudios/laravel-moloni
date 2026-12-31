@@ -66,16 +66,6 @@ class OnInserts
         $input = $prepared['input'] ?? null;
         $payment = $prepared['payment'] ?? null;
 
-        try {
-            return $this->create($type, $input, $payment);
-        } catch (InvalidArgumentException $e) {
-            // The client refuses what it is given before sending anything.
-            throw new MoloniException($e->getMessage(), FailureType::Validation);
-        }
-    }
-
-    private function create(DocumentType $type, mixed $input, mixed $payment): int
-    {
         return match (true) {
             $type === DocumentType::Receipt && $input instanceof ReceiptInput => $this->client->createReceipt($input),
             $type === DocumentType::Proforma && $input instanceof DocumentInput => $this->client->createProforma($input),
@@ -271,6 +261,11 @@ class OnInserts
 
         if ($input->amounts()->totalCents() !== $document->expected_total_cents) {
             throw $this->originMismatch($document);
+        }
+
+        // Refused here, before the row says that something was sent.
+        if ($document->expected_total_cents === 0) {
+            throw new MoloniException(Message::get('Moloni ON does not accept a credit note worth nothing.'), FailureType::Validation);
         }
 
         if (min($document->expected_total_cents, $stored->header->outstandingCents ?? 0) !== $credit['applied_cents']) {

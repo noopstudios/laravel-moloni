@@ -276,5 +276,6 @@
     "Moloni ON gives no links to PDFs: use the bytes of the PDF instead (Moloni::pdfBytes()).": "O Moloni ON não dá ligações para os PDF: use antes o conteúdo do PDF (Moloni::pdfBytes()).",
     "The text \":text\" is too long for Moloni ON: it has :length characters, and at most :max are accepted.": "O texto «:text» é demasiado longo para o Moloni ON: tem :length caracteres e são aceites no máximo :max.",
     "Moloni took :moloni off the debt of the credited document instead of :expected.": "O Moloni abateu :moloni à dívida do documento creditado, em vez de :expected.",
-    "The document :reference may exist in Moloni in another document set than the one now configured. Reconcile it before reissuing it.": "O documento :reference pode existir no Moloni noutra série que não a configurada agora. Reconcilie-o antes de o reemitir."
+    "The document :reference may exist in Moloni, and its reference or document set is no longer the one a new document would have. Reconcile it before reissuing it.": "O documento :reference pode existir no Moloni, e a referência ou a série já não são as que um documento novo teria. Reconcilie-o antes de o reemitir.",
+    "Moloni ON does not accept a credit note worth nothing.": "O Moloni ON não aceita uma nota de crédito sem valor."
 }
