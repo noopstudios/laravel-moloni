@@ -176,9 +176,9 @@ class OnConnector
 
         if ($key === '') {
             throw new MoloniException(
-                Message::get('Moloni denied access to :endpoint.', ['endpoint' => $operation]),
+                Message::get('No Moloni ON API key is configured (moloni.on.api_key).'),
                 FailureType::Authentication,
-                [['code' => 'missing_api_key', 'description' => 'moloni.on.api_key is not set.']],
+                [['code' => 'missing_api_key']],
             );
         }
 

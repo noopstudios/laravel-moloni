@@ -8,6 +8,7 @@ namespace Noop\Moloni\On\Data;
 final readonly class Document
 {
     /**
+     * @param  list<string>  $adjustments  The discounts, retentions and currency exchange it has, which the package never makes.
      * @param  string|null  $dueDate  As Moloni ON returns it (Y-m-d); null on a receipt and a credit note.
      * @param  int|null  $netCents  Null on a receipt, as $taxCents.
      * @param  list<DocumentLine>  $lines  Empty on a receipt.
@@ -16,6 +17,8 @@ final readonly class Document
      */
     public function __construct(
         public DocumentHeader $header,
+        public DocumentCustomer $customer,
+        public array $adjustments,
         public ?string $dueDate,
         public ?int $netCents,
         public ?int $taxCents,

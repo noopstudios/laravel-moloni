@@ -114,7 +114,7 @@ class RequestReceipt
                     'platform' => app(Platform::class)->key(),
                     'company_id' => $companyId,
                     'document_set_id' => $documentSetId,
-                    // Local only: Moloni receipts take no our_reference.
+                    // Moloni ON receives it; classic receipts take no our_reference.
                     'reference' => '#RC-'.Str::upper(substr(hash('sha256', $operationKey), 0, 12)),
                     'currency' => self::CURRENCY,
                     'expected_total_cents' => $payment->amountCents,

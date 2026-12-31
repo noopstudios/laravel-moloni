@@ -10,6 +10,7 @@ use Closure;
 use Noop\Moloni\Catalog\MoloniCatalog;
 use Noop\Moloni\Contracts\Platform;
 use Noop\Moloni\Data\AdoptableDocument;
+use Noop\Moloni\Data\InvoiceData;
 use Noop\Moloni\Data\Reconciliation;
 use Noop\Moloni\Data\RemoteDocument;
 use Noop\Moloni\Enums\CatalogList;
@@ -33,6 +34,8 @@ class ClassicPlatform implements Platform
     {
         return $tax->toScale(2, RoundingMode::HalfUp)->getUnscaledValue()->toInt();
     }
+
+    public function assertRequestable(string $reference, InvoiceData $invoice): void {}
 
     public function prepare(InvoiceDocument $document, CarbonImmutable $today): array
     {
@@ -83,6 +86,11 @@ class ClassicPlatform implements Platform
         $this->client()->cancel($documentId, $reason);
     }
 
+    public function hasPdfLinks(): bool
+    {
+        return true;
+    }
+
     public function pdfLink(DocumentType $type, int $documentId): string
     {
         return $this->client()->pdfLink($documentId);
@@ -96,6 +104,11 @@ class ClassicPlatform implements Platform
     public function settingsProblems(): array
     {
         return app(SettingsProblems::class)->problems();
+    }
+
+    public function listNeedsCompany(CatalogList $list): bool
+    {
+        return ! in_array($list, [CatalogList::Companies, CatalogList::TaxExemptions], true);
     }
 
     public function catalogOptions(CatalogList $list): array

@@ -17,6 +17,7 @@ use Noop\Moloni\On\Data\Country;
 use Noop\Moloni\On\Data\Customer;
 use Noop\Moloni\On\Data\CustomerInput;
 use Noop\Moloni\On\Data\Document;
+use Noop\Moloni\On\Data\DocumentCustomer;
 use Noop\Moloni\On\Data\DocumentHeader;
 use Noop\Moloni\On\Data\DocumentInput;
 use Noop\Moloni\On\Data\DocumentLine;
@@ -54,6 +55,9 @@ class OnClient
 
     /** One second apart; a PDF is usually ready after two. */
     private const PDF_ATTEMPTS = 15;
+
+    /** Amounts of a document the package never sets. */
+    private const ADJUSTMENTS = ['globalDiscountValue', 'commercialDiscountValue', 'retentionsValue'];
 
     private const ERRORS = 'errors { field msg code }';
 
@@ -144,30 +148,23 @@ class OnClient
         $isReceipt = $type === DocumentType::Receipt;
         $hasDueDate = ! $isReceipt && $type !== DocumentType::CreditNote;
         $fields = DocumentHeader::FIELDS
+            .' entityName entityAddress entityZipCode entityCity'
             .' relatedWith '.$relation('relatedDocument')
             .' relatedIn '.$relation('mainDocument')
             .($hasDueDate ? ' expirationDate' : '')
-            .($isReceipt ? '' : ' grossValue taxesValue products { '.DocumentLine::FIELDS.' }');
+            .($isReceipt ? '' : ' grossValue taxesValue '.implode(' ', self::ADJUSTMENTS).' currencyExchange { currencyExchangeId } products { '.DocumentLine::FIELDS.' }');
 
-        $data = $this->connector->read(
-            $operation,
-            'query($companyId: Int!, $documentId: Int!) { '.$operation.'(companyId: $companyId, documentId: $documentId) { '.self::ERRORS.' data { '.$fields.' } } }',
-            ['companyId' => $this->companyId($operation), 'documentId' => $documentId],
-        );
-
-        if ($data === null) {
-            throw new MoloniException(Message::get('Moloni has no document :id.', ['id' => $documentId]), FailureType::Validation);
-        }
-
-        $row = new Row($data, $operation);
-        $header = DocumentHeader::fromRow($row);
-
-        if ($header->id !== $documentId || $header->type !== $type) {
-            throw $this->unexpected($operation);
-        }
+        [$header, $row] = $this->readDocument($type, $documentId, $fields);
 
         return new Document(
             header: $header,
+            customer: new DocumentCustomer(
+                $row->nullableString('entityName'),
+                $row->nullableString('entityAddress'),
+                $row->nullableString('entityZipCode'),
+                $row->nullableString('entityCity'),
+            ),
+            adjustments: $isReceipt ? [] : $this->adjustments($row),
             dueDate: $row->nullableString('expirationDate'),
             netCents: $isReceipt ? null : $row->cents('grossValue'),
             taxCents: $isReceipt ? null : $row->cents('taxesValue'),
@@ -175,6 +172,15 @@ class OnClient
             origins: array_map(fn (Row $row) => DocumentRelation::fromRow($row, 'relatedDocument'), $row->rows('relatedWith')),
             dependants: array_map(fn (Row $row) => DocumentRelation::fromRow($row, 'mainDocument'), $row->rows('relatedIn')),
         );
+    }
+
+    /**
+     * What the package needs to know of a document it issued. Validation when there is none of that
+     * type with that id.
+     */
+    public function header(DocumentType $type, int $documentId): DocumentHeader
+    {
+        return $this->readDocument($type, $documentId, DocumentHeader::FIELDS)[0];
     }
 
     /**
@@ -325,16 +331,28 @@ class OnClient
         ], 'productId') ?? throw new MoloniException(Message::get('Moloni confirmed the product :reference without returning its id.', ['reference' => $input->reference]), FailureType::Unknown);
     }
 
+    public function hasProduct(int $productId): bool
+    {
+        $data = $this->connector->read(
+            'product',
+            'query($companyId: Int!, $productId: Int!) { product(companyId: $companyId, productId: $productId) { '.self::ERRORS.' data { productId } } }',
+            ['companyId' => $this->companyId('product'), 'productId' => $productId],
+        );
+
+        return $data !== null && (new Row($data, 'product'))->int('productId') === $productId;
+    }
+
     /**
-     * The taxes of a fiscal zone (e.g. PT), only those of a rate when one is given.
+     * The taxes of the company, or only those of a fiscal zone (e.g. PT) and of a rate.
      *
      * @return list<Tax>
      */
-    public function taxes(string $fiscalZone, ?float $rate = null): array
+    public function taxes(?string $fiscalZone = null, ?float $rate = null): array
     {
-        $rows = $this->list(
+        $fields = 'taxId name value fiscalZone type isDefault';
+        $rows = $fiscalZone === null ? $this->list('taxes', $fields, 'taxId') : $this->list(
             'taxes',
-            'taxId name value fiscalZone type isDefault',
+            $fields,
             'taxId',
             ', options: {filter: [{field: fiscalZone, comparison: eq, value: $value}], pagination: {page: $page, qty: $qty}}',
             ', $value: String!',
@@ -349,7 +367,7 @@ class OnClient
             $row->bool('isDefault'),
         ), $rows);
 
-        return array_values(array_filter($taxes, fn (Tax $tax) => $tax->fiscalZone === strtoupper($fiscalZone)
+        return array_values(array_filter($taxes, fn (Tax $tax) => ($fiscalZone === null || $tax->fiscalZone === strtoupper($fiscalZone))
             && ($rate === null || abs($tax->rate - $rate) < InvoiceLine::RATE_TOLERANCE)));
     }
 
@@ -457,6 +475,42 @@ class OnClient
     }
 
     /**
+     * @return array{0: DocumentHeader, 1: Row}
+     */
+    private function readDocument(DocumentType $type, int $documentId, string $fields): array
+    {
+        $operation = OnDocumentType::operation($type);
+        $data = $this->connector->read(
+            $operation,
+            'query($companyId: Int!, $documentId: Int!) { '.$operation.'(companyId: $companyId, documentId: $documentId) { '.self::ERRORS.' data { '.$fields.' } } }',
+            ['companyId' => $this->companyId($operation), 'documentId' => $documentId],
+        );
+
+        if ($data === null) {
+            throw new MoloniException(Message::get('Moloni has no document :id.', ['id' => $documentId]), FailureType::Validation);
+        }
+
+        $row = new Row($data, $operation);
+        $header = DocumentHeader::fromRow($row);
+
+        if ($header->id !== $documentId || $header->type !== $type) {
+            throw $this->unexpected($operation);
+        }
+
+        return [$header, $row];
+    }
+
+    /**
+     * @return list<string>
+     */
+    private function adjustments(Row $row): array
+    {
+        $fields = array_values(array_filter(self::ADJUSTMENTS, fn (string $field) => ($row->nullableCents($field) ?? 0) !== 0));
+
+        return $row->has('currencyExchange') ? [...$fields, 'currencyExchange'] : $fields;
+    }
+
+    /**
      * Sends the insert with the moment as its date: Moloni ON refuses a closed document dated before
      * the last one of its type in the series, comparing the time and not only the day, and a future
      * date would then block the series. Two documents sent at the same moment can arrive in the other
@@ -474,7 +528,7 @@ class OnClient
         $now = now()->toIso8601ZuluString('millisecond');
 
         foreach (array_keys($payload['payments'] ?? []) as $index) {
-            $payload['payments'][$index]['date'] = $now;
+            $payload['payments'][$index]['date'] ??= $now;
         }
 
         return $this->mutate($operation.'Create', ucfirst($operation).'Insert', [
@@ -538,6 +592,7 @@ class OnClient
             'documentSetId' => $input->documentSetId,
             'customerId' => $input->customerId,
             'ourReference' => $input->reference,
+            'yourReference' => $input->yourReference,
             'notes' => $input->notes,
             'expirationDate' => $input->dueDate,
             'maturityDateId' => $input->maturityDateId,
@@ -575,7 +630,12 @@ class OnClient
      */
     private function payment(PaymentInput $payment): array
     {
-        return ['paymentMethodId' => $payment->paymentMethodId, 'value' => $payment->cents / 100];
+        return [
+            'paymentMethodId' => $payment->paymentMethodId,
+            'value' => $payment->cents / 100,
+            ...($payment->notes === null ? [] : ['notes' => $payment->notes]),
+            ...($payment->paidAt === null ? [] : ['date' => $payment->paidAt->toIso8601ZuluString('millisecond')]),
+        ];
     }
 
     /**

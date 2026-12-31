@@ -356,7 +356,8 @@ class InvoiceDocument extends Model
     /**
      * Issued invoices of a VAT number that still owe something, oldest first. Final consumers
      * are never grouped by VAT, so their VAT matches nothing. Invoices adopted with
-     * Moloni::adoptKnown() are left out: the package records no receipts for them.
+     * Moloni::adoptKnown(), or of another platform, are left out: the package records no receipts
+     * for them.
      *
      * @param  Builder<self>  $query
      */
@@ -375,6 +376,7 @@ class InvoiceDocument extends Model
             ->where($query->qualifyColumn('type'), DocumentType::Invoice)
             ->where($query->qualifyColumn('status'), DocumentStatus::Issued)
             ->where($query->qualifyColumn('customer_vat'), $vat)
+            ->where($query->qualifyColumn('platform'), app(Platform::class)->key())
             ->where(fn (Builder $known) => $known
                 ->whereNull($query->qualifyColumn('payload').'->adopted->source')
                 ->orWhere($query->qualifyColumn('payload').'->adopted->source', '!=', 'known'))

@@ -814,7 +814,7 @@ class Moloni
 
     /**
      * A fresh link to the document's PDF, asked of Moloni every time; Moloni's links expire, so
-     * never store it.
+     * never store it. Moloni ON has no links (Validation): use pdfBytes(), which both platforms have.
      */
     public function pdfLink(InvoiceDocument $document): string
     {
@@ -923,6 +923,9 @@ class Moloni
             throw new MoloniException(__('The invoiceable has no reference to issue the document with.'), FailureType::Validation);
         }
 
+        // Exactly what is sent to Moloni as the package's reference, and searched for when reconciling.
+        $reference ??= '#'.$invoiceable->invoiceReference();
+        app(Platform::class)->assertRequestable($reference, $invoice);
         $vat = $invoice->customer->vat;
 
         return [
@@ -930,8 +933,7 @@ class Moloni
             'platform' => app(Platform::class)->key(),
             'company_id' => $companyId,
             'document_set_id' => $documentSetId,
-            // Exactly what is sent to Moloni as our_reference, and searched for when reconciling.
-            'reference' => $reference ?? '#'.$invoiceable->invoiceReference(),
+            'reference' => $reference,
             'currency' => $invoice->currency,
             'expected_total_cents' => $invoice->totalCents(),
             'customer_vat' => Vat::isFinalConsumer($vat) ? null : $vat,

@@ -42,6 +42,12 @@ final readonly class DocumentHeader
         public ?int $outstandingCents,
     ) {}
 
+    /** "series/number", as printed; null on a draft. */
+    public function label(): ?string
+    {
+        return $this->number === null ? null : "{$this->documentSetName}/{$this->number}";
+    }
+
     public static function fromRow(Row $row): self
     {
         return new self(

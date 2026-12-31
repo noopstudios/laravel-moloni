@@ -6,6 +6,7 @@ use Brick\Math\BigDecimal;
 use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Support\Str;
 use InvalidArgumentException;
+use Noop\Moloni\Contracts\Platform;
 use Noop\Moloni\Data\CreditLine;
 use Noop\Moloni\Data\InvoiceData;
 use Noop\Moloni\Data\InvoiceLine;
@@ -117,6 +118,8 @@ class RequestCreditNote
                 $invoice = $this->creditedInvoice($frozen, $credited, $reason);
                 $total = $invoice->totalCents();
                 $applied = min($total, $this->openBalance($current));
+                $reference = $current->reference.'/NC'.($this->creditNotesSharingReference($current) + 1);
+                app(Platform::class)->assertRequestable($reference, $invoice);
 
                 $credit = new InvoiceDocument([
                     'type' => DocumentType::CreditNote,
@@ -125,7 +128,7 @@ class RequestCreditNote
                     'platform' => $current->platform,
                     'company_id' => $companyId,
                     'document_set_id' => $documentSetId,
-                    'reference' => $current->reference.'/NC'.($this->creditNotesSharingReference($current) + 1),
+                    'reference' => $reference,
                     'currency' => $current->currency,
                     'expected_total_cents' => $total,
                     'customer_vat' => $current->customer_vat,

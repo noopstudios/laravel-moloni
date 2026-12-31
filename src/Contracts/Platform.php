@@ -6,6 +6,7 @@ use Brick\Math\BigDecimal;
 use Carbon\CarbonImmutable;
 use Closure;
 use Noop\Moloni\Data\AdoptableDocument;
+use Noop\Moloni\Data\InvoiceData;
 use Noop\Moloni\Data\Reconciliation;
 use Noop\Moloni\Data\RemoteDocument;
 use Noop\Moloni\Enums\CatalogList;
@@ -39,6 +40,16 @@ interface Platform
      * @param  BigDecimal  $tax  The base × the VAT rate, not rounded.
      */
     public function lineTaxCents(BigDecimal $base, BigDecimal $tax): int;
+
+    /**
+     * Refuses (Validation) a request the platform could never issue as asked, before it is frozen.
+     * It reads nothing from the platform.
+     *
+     * @param  string  $reference  What is sent as the package's reference.
+     *
+     * @throws MoloniException
+     */
+    public function assertRequestable(string $reference, InvoiceData $invoice): void;
 
     /**
      * Resolves what the document needs (customer, products, taxes) and builds what insert() sends,
@@ -112,6 +123,9 @@ interface Platform
      */
     public function cancel(DocumentType $type, int $documentId, string $reason): void;
 
+    /** Whether pdfLink() has links to give; otherwise only pdfBytes() serves the PDF. */
+    public function hasPdfLinks(): bool;
+
     /**
      * A fresh link to the document's PDF, never to be stored.
      *
@@ -134,6 +148,11 @@ interface Platform
      * @return list<string> One translated message per problem.
      */
     public function settingsProblems(): array;
+
+    /**
+     * Whether the list is read for the configured company, so not before there is one.
+     */
+    public function listNeedsCompany(CatalogList $list): bool;
 
     /**
      * A list to choose settings from, cached: the value to store in the settings => its label.

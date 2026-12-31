@@ -15,12 +15,4 @@ enum CatalogList: string
     case TaxExemptions = 'taxExemptions';
     case MeasurementUnits = 'measurementUnits';
     case ProductCategories = 'productCategories';
-
-    /**
-     * Whether the list is read for the configured company, so not before there is one.
-     */
-    public function needsCompany(): bool
-    {
-        return ! in_array($this, [self::Companies, self::TaxExemptions], true);
-    }
 }

@@ -206,7 +206,10 @@ class ManageMoloniSettings extends Page
 
         if (! $this->hasCompany()) {
             // Their selects could not be shown, so the form holds nothing for them.
-            $values = array_diff_key($values, array_flip(self::COMPANY_SETTINGS));
+            $values = array_diff_key($values, array_flip([
+                ...self::COMPANY_SETTINGS,
+                ...(app(Platform::class)->listNeedsCompany(CatalogList::TaxExemptions) ? ['exemption_reasons'] : []),
+            ]));
         }
 
         app(MoloniSettings::class)->fill($values)->save();
@@ -305,7 +308,7 @@ class ManageMoloniSettings extends Page
         $hasCompany = $this->hasCompany();
 
         foreach (CatalogList::cases() as $list) {
-            if (! $hasCompany && $list->needsCompany()) {
+            if (! $hasCompany && $platform->listNeedsCompany($list)) {
                 $this->lists[$list->value] = null;
 
                 continue;

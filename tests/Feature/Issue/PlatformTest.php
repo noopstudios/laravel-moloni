@@ -74,7 +74,7 @@ it('refuses a platform it does not support, recording nothing', function (mixed 
     expect($e->type)->toBe(FailureType::Validation)
         ->and($e->getMessage())->toContain('is not supported (moloni.platform)')
         ->and(InvoiceDocument::query()->count())->toBe(0);
-})->with(['on', 'Classic', '']);
+})->with(['ON', 'Classic', '']);
 
 it('refuses to act on a document of another platform, without calling Moloni', function (DocumentType $type, DocumentStatus $status, Closure $act) {
     Http::fake();

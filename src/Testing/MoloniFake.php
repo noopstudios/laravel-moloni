@@ -7,6 +7,7 @@ use Illuminate\Database\Eloquent\Model;
 use Illuminate\Support\Facades\Event;
 use Noop\Moloni\Actions\AdoptDocument;
 use Noop\Moloni\Contracts\Invoiceable;
+use Noop\Moloni\Contracts\Platform;
 use Noop\Moloni\Data\CreditLine;
 use Noop\Moloni\Data\PaymentData;
 use Noop\Moloni\Enums\DocumentStatus;
@@ -16,17 +17,19 @@ use Noop\Moloni\Events\DocumentFailed;
 use Noop\Moloni\Events\DocumentIssued;
 use Noop\Moloni\Models\InvoiceDocument;
 use Noop\Moloni\Moloni;
+use Noop\Moloni\On\OnPlatform;
 use Noop\Moloni\Settings\MoloniSettings;
 use PHPUnit\Framework\Assert;
 
 /**
  * A test double for the Moloni manager, installed by Moloni::fake(). Requests are validated,
  * recorded and frozen as usual, then the row is issued on the spot: no HTTP, no queue, no
- * Moloni credentials or settings (it brings its own). The package events still fire.
+ * Moloni credentials or settings (it brings its own). The package events still fire. Documents
+ * belong to the configured platform (moloni.platform), whose totals and limits apply.
  *
  * adopt() and adoptKnown() are the real ones: adoptKnown() needs nothing, adopt() still reads
- * documents/getOne (and grant/) through Laravel's HTTP client, for company 1, so a test fakes
- * those with Http::fake() and sets credentials in config. A fake issue skips the ids already
+ * the platform (on classic, documents/getOne and grant/) through Laravel's HTTP client, for company
+ * 1, so a test fakes those with Http::fake() and sets credentials in config. A fake issue skips the ids already
  * adopted in its company, so only documents faked after an adoption are sure not to collide with
  * it: adopting an id the fake already issued finds that row.
  */
@@ -165,6 +168,10 @@ class MoloniFake extends Moloni
     {
         AdoptDocument::assertNotKnown($document);
         $document->assertOnPlatform();
+
+        if (! app(Platform::class)->hasPdfLinks()) {
+            throw OnPlatform::noPdfLinks();
+        }
 
         return 'https://moloni.fake/documents/'.$document->document_id.'.pdf';
     }

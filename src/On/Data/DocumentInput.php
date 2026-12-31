@@ -16,6 +16,7 @@ final readonly class DocumentInput
      * @param  array<LineInput>  $lines
      * @param  string|null  $dueDate  Y-m-d; required on a pro-forma and an invoice, not sent on a credit note.
      * @param  int|null  $maturityDateId  Not sent on a credit note.
+     * @param  string|null  $yourReference  The customer's; ON cuts it at 250 characters in silence.
      */
     public function __construct(
         public int $documentSetId,
@@ -25,6 +26,7 @@ final readonly class DocumentInput
         public ?string $dueDate = null,
         public ?int $maturityDateId = null,
         public string $notes = '',
+        public ?string $yourReference = null,
     ) {
         if ($lines === []) {
             throw new InvalidArgumentException('A document needs at least one line.');

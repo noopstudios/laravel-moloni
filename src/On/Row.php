@@ -22,6 +22,11 @@ final readonly class Row
         $this->values = is_array($values) ? $values : throw self::unreadable($operation);
     }
 
+    public function has(string $key): bool
+    {
+        return ($this->values[$key] ?? null) !== null;
+    }
+
     public function int(string $key): int
     {
         return $this->nullableInt($key) ?? throw self::unreadable($this->operation);
@@ -70,7 +75,7 @@ final readonly class Row
 
     public function nullableCents(string $key): ?int
     {
-        return ($this->values[$key] ?? null) === null ? null : $this->cents($key);
+        return $this->has($key) ? $this->cents($key) : null;
     }
 
     /**

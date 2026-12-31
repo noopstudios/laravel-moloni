@@ -266,5 +266,13 @@
     "No default product is configured, so lines without a product or reference cannot be issued.": "Não está configurado nenhum artigo predefinido, pelo que as linhas sem artigo nem referência não podem ser emitidas.",
     "The Moloni platform \":platform\" is not supported (moloni.platform).": "A plataforma Moloni \":platform\" não é suportada (moloni.platform).",
     "The document :document belongs to another Moloni platform (:platform), so the package cannot act on it.": "O documento :document pertence a outra plataforma do Moloni (:platform), por isso o pacote não pode agir sobre ele.",
-    "The document was requested on the Moloni platform :platform, which is no longer the configured platform.": "O documento foi pedido na plataforma :platform do Moloni, que já não é a plataforma configurada."
+    "The document was requested on the Moloni platform :platform, which is no longer the configured platform.": "O documento foi pedido na plataforma :platform do Moloni, que já não é a plataforma configurada.",
+    "No Moloni ON API key is configured (moloni.on.api_key).": "Não está configurada nenhuma chave de API do Moloni ON (moloni.on.api_key).",
+    "The document :reference cannot be sent to Moloni: :reason": "O documento :reference não pode ser enviado para o Moloni: :reason",
+    "The document was not prepared to be sent to Moloni.": "O documento não foi preparado para ser enviado para o Moloni.",
+    "The pro-forma converted by :reference no longer matches its lines in Moloni.": "A pró-forma convertida por :reference já não corresponde às suas linhas no Moloni.",
+    "Moloni would take another amount off the debt of the document credited by :reference: receipts or credit notes on it have not reached Moloni yet, or changed since it was requested.": "O Moloni descontaria outro valor à dívida do documento creditado por :reference: há recibos ou notas de crédito desse documento que ainda não chegaram ao Moloni, ou que mudaram desde o pedido.",
+    "Moloni ON accepts at most :max decimals in a quantity, and \":line\" has :quantity.": "O Moloni ON aceita no máximo :max casas decimais numa quantidade, e \":line\" tem :quantity.",
+    "Moloni ON gives no links to PDFs: use the bytes of the PDF instead (Moloni::pdfBytes()).": "O Moloni ON não dá ligações para os PDF: use antes o conteúdo do PDF (Moloni::pdfBytes()).",
+    "The text \":text\" is too long for Moloni ON: it has :length characters, and at most :max are accepted.": "O texto «:text» é demasiado longo para o Moloni ON: tem :length caracteres e são aceites no máximo :max."
 }

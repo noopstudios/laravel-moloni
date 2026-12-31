@@ -9,6 +9,7 @@ use Noop\Moloni\Enums\FailureType;
 use Noop\Moloni\Exceptions\MoloniException;
 use Noop\Moloni\Http\MoloniConnector;
 use Noop\Moloni\Settings\MoloniSettings;
+use Noop\Moloni\Support\CustomerNumber;
 use Noop\Moloni\Support\Message;
 use Noop\Moloni\Support\Vat;
 
@@ -21,8 +22,6 @@ class CustomerResolver
 {
     /** Number of Moloni's generic final-consumer customer, which every company has by default. */
     private const GENERIC_NUMBER = '9999';
-
-    private const MAX_NUMBER_LENGTH = 20;
 
     private const UNKNOWN = 'Desconhecido';
 
@@ -58,37 +57,9 @@ class CustomerResolver
         return $this->resolved($row);
     }
 
-    /**
-     * {prefix}{yy}-{key}, with F at the end for a final consumer. Moloni allows 20 characters; a
-     * longer key is refused rather than cut, so two customers never share a number.
-     */
     public function numberFor(CustomerData $customer): string
     {
-        $prefix = config('moloni.prefix');
-
-        if (! is_string($prefix) || trim($prefix) === '') {
-            throw new MoloniException(Message::get('No customer number prefix is configured (moloni.prefix).'), FailureType::Validation);
-        }
-
-        if (trim($customer->key) === '') {
-            throw new MoloniException(Message::get('The customer has no key to build its Moloni number from.'), FailureType::Validation);
-        }
-
-        $head = trim($prefix).($customer->createdAt ?? now())->format('y').'-';
-        $suffix = Vat::isFinalConsumer($customer->vat) ? 'F' : '';
-        $room = self::MAX_NUMBER_LENGTH - mb_strlen($head) - mb_strlen($suffix);
-
-        if ($room < 1) {
-            throw new MoloniException(Message::get('The prefix :prefix leaves no room for the customer key in a Moloni customer number.', ['prefix' => $prefix]), FailureType::Validation);
-        }
-
-        $key = trim($customer->key);
-
-        if (mb_strlen($key) > $room) {
-            throw new MoloniException(Message::get('The customer key :key is too long for a Moloni customer number: with the prefix :prefix it can have at most :room characters.', ['key' => $key, 'prefix' => $prefix, 'room' => $room]), FailureType::Validation);
-        }
-
-        return $head.$key.$suffix;
+        return CustomerNumber::for($customer);
     }
 
     private function generic(): ResolvedCustomer

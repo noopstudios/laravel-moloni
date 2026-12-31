@@ -32,7 +32,7 @@ class ReconcileDocument
     public function __invoke(InvoiceDocument $document): bool
     {
         // Never sent, so it cannot exist in Moloni: it is issued. Pro-formas of one invoiceable
-        // share the reference and could be taken for a sibling's document; receipts have none.
+        // share the reference and could be taken for a sibling's document; classic receipts have none.
         if (in_array($document->type, [DocumentType::Receipt, DocumentType::Proforma], true) && $document->insert_sent_at === null) {
             return false;
         }

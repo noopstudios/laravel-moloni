@@ -12,6 +12,9 @@ use Noop\Moloni\Enums\FailureType;
 use Noop\Moloni\Exceptions\MoloniException;
 use Noop\Moloni\Http\MoloniConnector;
 use Noop\Moloni\Http\TokenStore;
+use Noop\Moloni\On\OnClient;
+use Noop\Moloni\On\OnConnector;
+use Noop\Moloni\On\OnPlatform;
 use Noop\Moloni\Resolvers\ProductResolver;
 use Noop\Moloni\Settings\MoloniSettings;
 use Noop\Moloni\Support\Message;
@@ -32,6 +35,7 @@ class MoloniServiceProvider extends ServiceProvider
 
             return match ($platform) {
                 ClassicPlatform::KEY => new ClassicPlatform,
+                OnPlatform::KEY => new OnPlatform,
                 default => throw new MoloniException(Message::get('The Moloni platform ":platform" is not supported (moloni.platform).', [
                     'platform' => is_scalar($platform) ? (string) $platform : get_debug_type($platform),
                 ]), FailureType::Validation),
@@ -40,6 +44,10 @@ class MoloniServiceProvider extends ServiceProvider
         $this->app->singleton(TokenStore::class);
         $this->app->singleton(MoloniConnector::class, fn ($app) => new MoloniConnector(
             $app->make(TokenStore::class),
+            fn () => $app->make(MoloniSettings::class)->companyIdOrNull(),
+        ));
+        $this->app->bind(OnClient::class, fn ($app) => new OnClient(
+            $app->make(OnConnector::class),
             fn () => $app->make(MoloniSettings::class)->companyIdOrNull(),
         ));
         $this->app->scoped(ProductResolver::class);
