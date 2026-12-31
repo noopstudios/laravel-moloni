@@ -24,6 +24,9 @@
         </exclude>
     </groups>
     <php>
+        <env name="MOLONI_PLATFORM" value="classic" force="true"/>
+        <env name="MOLONI_ON_API_KEY" value="(null)" force="true"/>
+        <env name="MOLONI_ON_TIMEOUT" value="(null)" force="true"/>
         <env name="MOLONI_CLIENT_ID" value="(null)" force="true"/>
         <env name="MOLONI_CLIENT_SECRET" value="(null)" force="true"/>
         <env name="MOLONI_EMAIL" value="(null)" force="true"/>
@@ -38,6 +41,9 @@
         <env name="MOLONI_VIES_ENABLED" value="false" force="true"/>
         <env name="MOLONI_VIES_URL" value="https://ec.europa.eu/taxation_customs/vies/rest-api" force="true"/>
         <env name="MOLONI_VIES_TIMEOUT" value="5" force="true"/>
+        <server name="MOLONI_PLATFORM" value="classic"/>
+        <server name="MOLONI_ON_API_KEY" value="(null)"/>
+        <server name="MOLONI_ON_TIMEOUT" value="(null)"/>
         <server name="MOLONI_CLIENT_ID" value="(null)"/>
         <server name="MOLONI_CLIENT_SECRET" value="(null)"/>
         <server name="MOLONI_EMAIL" value="(null)"/>

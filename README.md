@@ -1,6 +1,6 @@
 # noopstudios/laravel-moloni
 
-Pacote Laravel para emitir documentos fiscais no [Moloni](https://www.moloni.pt) a partir de projetos Laravel 13, com um plugin Filament v5 opcional para as definições e para a gestão dos documentos.
+Pacote Laravel para emitir documentos fiscais no [Moloni](https://www.moloni.pt) (a plataforma clássica, moloni.pt, ou o [Moloni ON](#moloni-on)) a partir de projetos Laravel 13, com um plugin Filament v5 opcional para as definições e para a gestão dos documentos.
 
 > Licença: MIT. Versões e alterações no [CHANGELOG](CHANGELOG.md).
 
@@ -65,6 +65,9 @@ As credenciais e as opções são lidas por `config/moloni.php`.
 
 | Variável | Predefinição | O que faz |
 |---|---|---|
+| `MOLONI_PLATFORM` | `classic` | A plataforma por onde esta instalação emite: `classic` (api.moloni.pt) ou `on` (Moloni ON, ver [Moloni ON](#moloni-on)). |
+| `MOLONI_ON_API_KEY` | — | Chave da API do Moloni ON. Só com `MOLONI_PLATFORM=on`; nesse caso as quatro credenciais seguintes não são usadas. |
+| `MOLONI_ON_TIMEOUT` | o de `MOLONI_TIMEOUT` | Timeout dos pedidos ao Moloni ON, em segundos, mantido entre 1 e 30. |
 | `MOLONI_CLIENT_ID` | — | `client_id` da aplicação de programador do Moloni. |
 | `MOLONI_CLIENT_SECRET` | — | `client_secret` correspondente. |
 | `MOLONI_EMAIL` | — | Email de login da conta Moloni; é enviado ao Moloni como `username`. |
@@ -157,6 +160,34 @@ $catalog->measurementUnits();    // unit_id
 $catalog->taxes();               // tax_id
 ```
 
+## Moloni ON
+
+O Moloni tem duas plataformas, com contas, empresas e APIs separadas: a clássica (moloni.pt) e o Moloni ON (molonion.pt). Cada instalação usa **uma**; a predefinição é a clássica e nada muda para quem não mexer em `MOLONI_PLATFORM`. A API pública do pacote é a mesma nas duas.
+
+```dotenv
+MOLONI_PLATFORM=on
+MOLONI_ON_API_KEY=
+MOLONI_PREFIX=ABC
+```
+
+> **Ainda não provado com uma empresa portuguesa.** O pacote foi testado contra a API real do Moloni ON, mas numa empresa de testes que não é portuguesa e não comunica com a AT. Antes de o usar em produção, confirme com uma empresa portuguesa: séries comunicadas à AT e ATCUD, a validação dos motivos de isenção e dos NIF, se o motivo de anulação é obrigatório e tem formato próprio, e que dia fica impresso num documento emitido perto da meia-noite.
+
+**Atualizar uma instalação que já existe.** Corra `php artisan migrate` **antes** de arrancar o código novo e os workers, mesmo que continue na plataforma clássica: a migração acrescenta a `invoice_documents` a coluna `platform`, que o código novo lê e escreve. Os documentos existentes ficam como `classic`.
+
+**Mudar de plataforma.** Mude com a fila vazia e sem documentos por confirmar. As definições guardam os ids da plataforma configurada: volte a escolher a empresa, as séries e o resto, e confirme com `php artisan moloni:check`. Os documentos da outra plataforma ficam na base de dados, mas o pacote recusa agir sobre eles (recibos, notas de crédito, anulação, PDF, reconciliação) até voltar a essa plataforma.
+
+O que é diferente no Moloni ON:
+
+- **IVA.** O Moloni ON arredonda a linha com imposto: o IVA da linha é `round(base + imposto, 2) − round(base, 2)`. O mesmo carrinho pode diferir da plataforma clássica em cêntimos. `InvoiceData::totalCents()` segue a plataforma configurada, por isso nunca some totais por sua conta nem os guarde antes de mudar.
+- **Limites.** Quantidades com até 3 casas decimais; nome da linha, referência do cliente e referência do documento até 250 caracteres; referência de produto até 50. O Moloni ON cortaria o resto sem avisar, por isso o pedido é recusado (`Validation`) antes de ficar registado. A nota de crédito acrescenta `/NC1`, `/NC2`… à referência da fatura, que tem de caber.
+- **Resposta perdida.** Um documento por confirmar que não aparece no Moloni ON só volta a ser enviado 5 minutos depois do envio perdido, porque o primeiro pedido ainda pode lá estar a correr. Depois de `Moloni::reconcile()`, ou de `Moloni::reissue()` de um documento por confirmar, o job espera sozinho na fila. Com a ligação `sync` não há quem espere: chame `reconcile()` de novo passados 5 minutos.
+- **PDF.** Não há ligações: `pdfLink()` lança uma `MoloniException`. Use `pdfBytes()`; a ação `DownloadPdfAction` serve o PDF pela aplicação.
+- **Data do pagamento.** Num recibo vai a de `PaymentData::$paidAt`, mas nunca anterior às faturas que liquida (o Moloni ON recusa). Numa fatura-recibo o Moloni ON só aceita a data do próprio documento: `paidAt` fica apenas no pacote.
+- **Nota de crédito e dívida.** O Moloni ON abate a nota ao que a fatura deve no momento em que a recebe. Se esse valor não for o que o pacote contou ao pedi-la (por exemplo, um recibo ainda por emitir), o job tenta mais tarde; esgotadas as tentativas, a nota falha sem nada emitido e pede-se outra.
+- **Clientes.** Procura-se o NIF com e sem o prefixo `PT`. Um consumidor final é gravado sem NIF e só se encontra pelo número de cliente. O cliente genérico (sem nome nem morada) é criado pelo pacote com o número `CONSUMIDOR-FINAL`.
+- **Adotar.** Funciona como na plataforma clássica. Um documento feito no ecrã do Moloni ON noutro modo de cálculo é adotado, mas não aceita notas de crédito pelo pacote.
+- **Listas.** `MoloniCatalog` é da plataforma clássica. Os ids do Moloni ON leem-se no ecrã de definições ou com `app(\Noop\Moloni\Contracts\Platform::class)->catalogOptions(\Noop\Moloni\Enums\CatalogList::DocumentSets)`, que funciona nas duas.
+
 ## Implementar `Invoiceable`
 
 Um `Invoiceable` é um modelo Eloquent (uma encomenda, uma reserva, um período de subscrição). Implementa três métodos:
@@ -224,7 +255,7 @@ Notas:
 
 - Dinheiro em **cêntimos** (`int`), por exemplo em `PaymentData::$amountCents`.
 - O preço unitário sem IVA é uma `string` com **até 5 casas decimais** (o Moloni guarda 5): `'12.34500'`.
-- Os totais calculam-se como o Moloni, linha a linha, com arredondamento half-up a duas casas:
+- Os totais calculam-se como o Moloni, linha a linha, com arredondamento half-up a duas casas (no [Moloni ON](#moloni-on) o imposto da linha arredonda-se de outra forma):
   - base da linha = `round(quantidade × preço, 2)`;
   - imposto da linha = `round(quantidade × preço × taxa, 2)`, calculado sobre a base **sem arredondar**;
   - total do documento = soma das bases + soma dos impostos.
@@ -374,7 +405,7 @@ Volta a procurar no Moloni um documento por confirmar (o envio pode ou não ter 
 $url = Moloni::pdfLink($document);
 ```
 
-A ligação é pedida ao Moloni de cada vez que se chama e **nunca é guardada** (as ligações do Moloni expiram). Só funciona para documentos `issued`.
+A ligação é pedida ao Moloni de cada vez que se chama e **nunca é guardada** (as ligações do Moloni expiram). Só funciona para documentos `issued`. O Moloni ON não tem ligações: use os bytes.
 
 ### O PDF (bytes)
 
@@ -382,7 +413,7 @@ A ligação é pedida ao Moloni de cada vez que se chama e **nunca é guardada**
 $pdf = Moloni::pdfBytes($document);   // string que começa por "%PDF-"
 ```
 
-O PDF assinado, para anexar a um email ou enviar a uma plataforma de faturação eletrónica. O pacote pede a ligação ao Moloni e descarrega o PDF de `https://www.moloni.pt/downloads/index.php` (endereço fixo; uma ligação para outro servidor é recusada), sem seguir redireções, com os tempos limite do `.env` e um máximo de 25 MB. Uma resposta que não seja um PDF, um erro 5xx ou uma falha de rede dão `FailureType::Transient` (pode repetir); uma recusa do Moloni dá `Validation`. Nenhuma mensagem de erro inclui a ligação, que é um portador válido 90 dias; os eventos do cliente HTTP do Laravel (Telescope, Sentry) continuam a vê-la. Só para documentos `issued` da empresa configurada.
+O PDF assinado, para anexar a um email ou enviar a uma plataforma de faturação eletrónica. O pacote pede a ligação ao Moloni e descarrega o PDF de `https://www.moloni.pt/downloads/index.php` (endereço fixo; uma ligação para outro servidor é recusada), sem seguir redireções, com os tempos limite do `.env` e um máximo de 25 MB. Uma resposta que não seja um PDF, um erro 5xx ou uma falha de rede dão `FailureType::Transient` (pode repetir); uma recusa do Moloni dá `Validation`. Nenhuma mensagem de erro inclui a ligação, que é um portador válido 90 dias; os eventos do cliente HTTP do Laravel (Telescope, Sentry) continuam a vê-la. Só para documentos `issued` da empresa configurada. No Moloni ON, os bytes vêm do servidor de ficheiros do Moloni ON, com o mesmo limite.
 
 ### Adotar documentos que já existem no Moloni
 
@@ -517,7 +548,7 @@ it('handles a lost answer', function () {
 });
 ```
 
-- Os pedidos são validados, registados e congelados como de costume, e a linha é emitida de imediato: sem HTTP, sem fila, sem credenciais Moloni e sem definições configuradas (o fake traz as suas). Os eventos do pacote disparam. Os números dos documentos são `FAKE/{id}` a partir de 1000, `pdfLink()` devolve uma ligação fictícia e `pdfBytes()` um PDF mínimo fixo. `adopt()` corre a lógica real e lê `documents/getOne` por HTTP: simule-o com `Http::fake()`.
+- Os pedidos são validados, registados e congelados como de costume, e a linha é emitida de imediato: sem HTTP, sem fila, sem credenciais Moloni e sem definições configuradas (o fake traz as suas). Os eventos do pacote disparam. Os números dos documentos são `FAKE/{id}` a partir de 1000, `pdfLink()` devolve uma ligação fictícia e `pdfBytes()` um PDF mínimo fixo. `adopt()` corre a lógica real e lê o documento por HTTP: simule-o com `Http::fake()`. O fake segue a plataforma configurada: com `on`, os totais são os do Moloni ON e `pdfLink()` lança a exceção que lançaria.
 - Asserções: `assertIssued(DocumentType $type, ?Closure $callback = null)`, `assertNothingIssued()` e `assertIssuedCount(int $n)`.
 - `failNext(FailureType $type)` faz o **pedido seguinte** terminar como o fluxo real o deixaria (`Unknown` fica `unknown`; os outros tipos ficam `failed`) e dispara `DocumentFailed`. Só afeta esse pedido; um pedido que devolva um documento já existente ou que seja recusado também o consome.
 - **Transações.** `Moloni::cancel()` recusa correr dentro de uma transação (também no fake). Nos testes, a transação com que o `RefreshDatabase` ou o `DatabaseTransactions` envolve cada teste é sempre ignorada; uma transação aberta pela aplicação continua a lançar a `LogicException`, como em produção. Com `config(['moloni.allow_transactions_in_tests' => true])` os testes ignoram todas as transações. Fora dos testes a opção não tem efeito. A predefinição (`false`) é a mais estrita; a opção com o mesmo nome do `laravel-eupago` tem `true` por omissão.
@@ -559,7 +590,7 @@ Quem tiver uma das duas habilitações (verificadas com `$user->can()`) vê as d
 
 | Ação | Quando aparece | O que faz |
 |---|---|---|
-| `DownloadPdfAction` | Documento emitido | Abre o PDF num separador novo (ligação pedida ao Moloni a cada clique; uma recusa aparece aí como erro 422). Exige o `MoloniPlugin` no painel onde é usada, porque a ligação é uma rota registada pelo plugin. |
+| `DownloadPdfAction` | Documento emitido | Abre o PDF num separador novo (ligação pedida ao Moloni a cada clique, ou o próprio PDF no Moloni ON; uma recusa aparece aí como erro 422). Exige o `MoloniPlugin` no painel onde é usada, porque a ligação é uma rota registada pelo plugin. |
 | `RetryDocumentAction` | `failed` | `Moloni::retry()`. |
 | `ReconcileDocumentAction` | `unknown` | `Moloni::reconcile()`, com confirmação. |
 | `ConvertProformaAction` | Pró-forma emitida | `Moloni::convert()`: fatura (com prazo) ou fatura-recibo (com método de pagamento). |
@@ -569,7 +600,7 @@ Quem tiver uma das duas habilitações (verificadas com `$user->can()`) vê as d
 
 ## Privacidade e operação
 
-- **O Moloni exige o token (e, no login, as credenciais) no URL.** A API do Moloni só lê `access_token` e, no login, `username`, `password` e `refresh_token` da *query string*. O pacote nunca os põe em exceções nem em logs, mas qualquer ferramenta do anfitrião que grave pedidos HTTP (Telescope, Sentry, logs de HTTP, proxies, APM) tem de **filtrar os parâmetros `access_token`, `password`, `username` e `refresh_token`** dos URL.
+- **O Moloni exige o token (e, no login, as credenciais) no URL.** A API do Moloni só lê `access_token` e, no login, `username`, `password` e `refresh_token` da *query string*. O pacote nunca os põe em exceções nem em logs, mas qualquer ferramenta do anfitrião que grave pedidos HTTP (Telescope, Sentry, logs de HTTP, proxies, APM) tem de **filtrar os parâmetros `access_token`, `password`, `username` e `refresh_token`** dos URL. No Moloni ON a chave vai no cabeçalho `Authorization` e o token de cada PDF no URL: filtre-os também.
 - **Dados pessoais guardados.** A coluna `payload` de `invoice_documents` guarda o pedido congelado, incluindo os dados pessoais do cliente (nome, NIF, email, morada), de que as operações seguintes (notas de crédito, conversões, reemissões) precisam. A retenção e o apagamento desses dados (RGPD) são responsabilidade do anfitrião; o pacote não os apaga. As tabelas de ligação usam `restrictOnDelete`.
 - **Morph map.** A chave que garante "uma fatura viva por modelo" (`active_key`) e a chave de cada operação são construídas com o nome morph do modelo (`getMorphClass()`), e `invoiceable_type` guarda o mesmo nome. Se alterar o morph map (ou o nome da classe, sem morph map) depois de haver documentos, os documentos antigos deixam de ser reconhecidos como as faturas vivas desse modelo e a relação `invoiceable` dos documentos antigos pode deixar de resolver. Defina o morph map antes do primeiro documento e não o mude.
 - **Moeda e data.** Só `EUR`; os documentos levam sempre a data de hoje.
@@ -586,6 +617,12 @@ MOLONI_SANDBOX_ENV=/caminho/para/.env.sandbox vendor/bin/pest --group=sandbox
 O ficheiro tem as quatro credenciais (`MOLONI_CLIENT_ID`, `MOLONI_CLIENT_SECRET`, `MOLONI_EMAIL`, `MOLONI_PASSWORD`) e `MOLONI_SANDBOX_COMPANY_ID` e `MOLONI_SANDBOX_DOCUMENT_SET_ID` (a empresa e a série onde se emite). Sem o ficheiro, os testes são ignorados. Pode também guardá-lo fora do repositório e apontar-lhe com `MOLONI_SANDBOX_ENV`.
 
 > **Atenção:** cada corrida emite **documentos fiscais reais e irreversíveis** (cerca de dez) na empresa e na série indicadas, com a data de hoje. Use uma empresa de testes dedicada e uma série reservada a testes: nunca uma empresa que comunica com a Autoridade Tributária, nunca a empresa de demonstração partilhada do Moloni, nem uma série que receba documentos com data futura (ficaria bloqueada). Enquanto desenvolve, corra um teste de cada vez com `--filter`.
+
+Para o Moloni ON, a suite é `tests/Integration/On/OnSandboxTest.php`, com `MOLONI_ON_API_KEY` e `MOLONI_ON_SANDBOX_COMPANY_ID` no mesmo ficheiro (sem os dois, os testes são ignorados). Cada corrida emite cerca de trinta documentos, na primeira série de cada tipo:
+
+```bash
+MOLONI_SANDBOX_ENV=/caminho/para/.env.sandbox vendor/bin/pest --group=sandbox tests/Integration/On
+```
 
 ## Licença
 

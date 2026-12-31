@@ -2,6 +2,23 @@
 
 All notable changes to this package are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## Unreleased
+
+**Run `php artisan migrate` before starting the new code or its workers**, on either platform: the code reads and writes the new column `invoice_documents.platform`. Existing documents become `classic`.
+
+### Added
+
+- Moloni ON (molonion.pt), with `MOLONI_PLATFORM=on` and `MOLONI_ON_API_KEY` (`moloni.on.api_key`, `moloni.on.timeout`): pro-formas, invoices, invoice-receipts, receipts, credit notes, conversion, cancellation, reconciliation, adoption, PDFs, settings and `moloni:check`, through the same public API. One platform per installation; `classic` stays the default. Not yet proven with a Portuguese company; see the README for that and for what differs (VAT rounding, limits, PDF links, payment dates).
+- `invoice_documents.platform`: a document belongs to the platform it was requested on, and every operation on a document of another one is refused.
+- `Noop\Moloni\Contracts\Platform`: what a Moloni platform does for the package. `catalogOptions(CatalogList $list)` gives the lists of either platform for a settings screen.
+- With Moloni ON, a lost document that is not found is only sent again 5 minutes after the lost request; the job waits in the queue. Nothing changes on classic.
+
+### Changed
+
+- `InvoiceData` and `InvoiceLine` totals follow the configured platform's VAT rounding (unchanged on classic).
+- `InvoiceDocument::openForVat()` only returns documents of the configured platform.
+- With Moloni ON, `Moloni::pdfLink()` throws, as there are no links, and `DownloadPdfAction` serves the PDF through the application.
+
 ## 0.2.1 - 2026-12-05
 
 No breaking changes for callers. A subclass of `SettingsCheck` that overrides `readiness()` must add the new optional parameter.
