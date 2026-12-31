@@ -43,7 +43,8 @@ final class FakeLedger
 
     private ?string $nextLost = null;
 
-    private bool $refusesNextDate = false;
+    /** What the next insert is refused for. */
+    private ?string $nextRefused = null;
 
     /** @var list<Closure> */
     private array $late = [];
@@ -109,7 +110,13 @@ final class FakeLedger
     /** Another document reached Moloni first: the next insert is refused for its date. */
     public function refuseNextDate(): void
     {
-        $this->refusesNextDate = true;
+        $this->nextRefused = 'date';
+    }
+
+    /** The next insert is refused for good. */
+    public function refuseNext(): void
+    {
+        $this->nextRefused = 'value';
     }
 
     /**
@@ -254,13 +261,9 @@ final class FakeLedger
         [$lost, $this->nextLost] = [$this->nextLost, null];
 
         if ($lost === null) {
-            if ($this->refusesNextDate) {
-                $this->refusesNextDate = false;
+            [$refused, $this->nextRefused] = [$this->nextRefused, null];
 
-                return $answer('date');
-            }
-
-            return $answer($insert());
+            return $answer($refused ?? $insert());
         }
 
         if ($lost === 'answer') {

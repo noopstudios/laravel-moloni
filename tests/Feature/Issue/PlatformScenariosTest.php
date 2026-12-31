@@ -738,3 +738,21 @@ it('records the customer of the document it finds, not the one it expected', fun
         ->and($invoice->customer_number)->toBe('OTHER')
         ->and($ledger->valid(DocumentType::Receipt)[0]['customer'])->toBe(390);
 })->with(FakeLedger::platforms());
+
+it('does not let a refused document that was retried block the lost one of another order', function (string $platform) {
+    $ledger = FakeLedger::open($platform);
+    Order::$referenceUsing = fn () => 'SAME';
+    $ledger->refuseNext();
+    $refused = Moloni::invoice(psOrder());
+    $ledger->loseNextAnswer();
+    $lost = Moloni::invoice(psOrder());
+    Moloni::retry($refused);
+    expect($refused->refresh()->status)->toBe(DocumentStatus::Unknown);
+
+    Moloni::reconcile($lost);
+    Moloni::reconcile($refused);
+
+    expect($lost->refresh()->document_id)->toBe(7001)
+        ->and($refused->refresh()->document_id)->toBe(7002)
+        ->and($ledger->inserts)->toBe(3);
+})->with(FakeLedger::platforms());

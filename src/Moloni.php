@@ -392,7 +392,15 @@ class Moloni
             $this->credits->assertStillFits($current);
         }
 
-        $current->fill(['status' => DocumentStatus::Pending, 'error_type' => null, 'error_message' => null, 'attempts' => 0])->save();
+        $current->fill([
+            'status' => DocumentStatus::Pending,
+            'error_type' => null,
+            'error_message' => null,
+            'attempts' => 0,
+            // A document only fails when nothing of it is in Moloni, so it cannot own one found there.
+            // A receipt has a reference of its own, and is only looked for while it has the mark.
+            'insert_sent_at' => $current->type === DocumentType::Receipt ? $current->insert_sent_at : null,
+        ])->save();
     }
 
     /**
