@@ -2,6 +2,7 @@
 
 namespace Noop\Moloni\Contracts;
 
+use Brick\Math\BigDecimal;
 use Carbon\CarbonImmutable;
 use Closure;
 use Noop\Moloni\Data\AdoptableDocument;
@@ -26,6 +27,17 @@ interface Platform
 {
     /** The value of invoice_documents.platform for the documents it issues. */
     public function key(): string;
+
+    /**
+     * The VAT of one line in cents, as the platform computes it, half up. A document's total is
+     * the sum of its lines' bases, each rounded to cents, and of these.
+     *
+     * Classic rounds the tax: r(tax). Moloni ON rounds the line with its tax: r(base + tax) - r(base).
+     *
+     * @param  BigDecimal  $base  quantity × unit price, not rounded.
+     * @param  BigDecimal  $tax  The base × the VAT rate, not rounded.
+     */
+    public function lineTaxCents(BigDecimal $base, BigDecimal $tax): int;
 
     /**
      * Resolves what the document needs (customer, products, taxes) and builds what insert() sends,

@@ -2,6 +2,8 @@
 
 namespace Noop\Moloni\Classic;
 
+use Brick\Math\BigDecimal;
+use Brick\Math\RoundingMode;
 use Carbon\CarbonImmutable;
 use Closure;
 use Noop\Moloni\Contracts\Platform;
@@ -22,6 +24,11 @@ class ClassicPlatform implements Platform
     public function key(): string
     {
         return self::KEY;
+    }
+
+    public function lineTaxCents(BigDecimal $base, BigDecimal $tax): int
+    {
+        return $tax->toScale(2, RoundingMode::HalfUp)->getUnscaledValue()->toInt();
     }
 
     public function prepare(InvoiceDocument $document, CarbonImmutable $today): array

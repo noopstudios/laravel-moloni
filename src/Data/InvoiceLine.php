@@ -5,6 +5,7 @@ namespace Noop\Moloni\Data;
 use Brick\Math\BigDecimal;
 use Brick\Math\RoundingMode;
 use InvalidArgumentException;
+use Noop\Moloni\Contracts\Platform;
 use Noop\Moloni\Support\Payload;
 
 /**
@@ -58,8 +59,8 @@ final readonly class InvoiceLine
     }
 
     /**
-     * quantity × unit price × rate, rounded half up to cents: Moloni taxes each line on its
-     * unrounded base and rounds the tax per line.
+     * quantity × unit price × rate in cents, rounded as the configured platform rounds it (see
+     * Platform::lineTaxCents()): each line is taxed on its unrounded base.
      */
     public function lineTaxCents(): int
     {
@@ -69,7 +70,7 @@ final readonly class InvoiceLine
 
         $base = self::decimal($this->quantity)->multipliedBy($this->unitNetPrice);
 
-        return $this->toCents($base->multipliedBy(self::decimal($this->taxRate))->dividedByExact(100));
+        return app(Platform::class)->lineTaxCents($base, $base->multipliedBy(self::decimal($this->taxRate))->dividedByExact(100));
     }
 
     /**
