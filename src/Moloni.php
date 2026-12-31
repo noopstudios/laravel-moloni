@@ -405,6 +405,8 @@ class Moloni
      * its own; inside a host transaction the deadlock surfaces as Laravel's DeadlockException (or a
      * QueryException) with the host transaction already rolled back: retry the whole unit of work.
      *
+     * An unknown document whose Moloni id is known is refused too (Validation): reconcile() it first.
+     *
      * An invoice-receipt reissued without $payment takes its frozen payment; one adopted with
      * adopt() has none, so it needs $payment (InvalidArgumentException otherwise).
      */
@@ -436,7 +438,7 @@ class Moloni
                     $this->assertNothingDependsOn($old);
 
                     // It may exist in Moloni, and the new one is only looked for by its own reference, in its own company and document set.
-                    if ($old->status === DocumentStatus::Unknown && $old->document_id === null
+                    if ($old->status === DocumentStatus::Unknown
                         && ($old->company_id !== $attributes['company_id'] || $old->document_set_id !== $attributes['document_set_id'] || $old->reference !== $attributes['reference'])) {
                         throw new MoloniException(__('The document :reference may exist in Moloni, and its company, reference or document set is not the one a new document would have. Reconcile it, with the settings it was requested with, before reissuing it.', ['reference' => $old->reference]), FailureType::Validation);
                     }
@@ -1004,6 +1006,11 @@ class Moloni
 
         if (! $reissuable) {
             throw new MoloniException(__('Only an issued or unconfirmed invoice or invoice-receipt can be reissued.'), FailureType::Validation);
+        }
+
+        // It is in Moloni: reconciling only reads it back, and it becomes issued.
+        if ($document->status === DocumentStatus::Unknown && $document->document_id !== null) {
+            throw new MoloniException(__('The document :reference is in Moloni, but was not confirmed here. Reconcile it, with the settings it was requested with, before reissuing it.', ['reference' => $document->reference]), FailureType::Validation);
         }
     }
 

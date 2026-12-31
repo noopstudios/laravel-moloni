@@ -636,3 +636,25 @@ it('fails a document that was never sent whatever another order with its referen
     expect($other->refresh()->status)->toBe(DocumentStatus::Failed)
         ->and($other->error_type)->toBe(IssueDocument::COMPANY_CHANGED);
 })->with(FakeLedger::platforms());
+
+it('does not reissue an unconfirmed document whose Moloni id is known, which reconciling finishes', function (string $platform) {
+    $ledger = FakeLedger::open($platform);
+    $document = Moloni::invoice(psOrder());
+    // The worker died after saving the id; the job ran again while another company was configured.
+    $document->fill(['status' => DocumentStatus::Issuing, 'document_number' => null, 'issued_at' => null])->save();
+    useMoloniSettings(['company_id' => 6]);
+    runIssueJob($document);
+    expect($document->refresh()->status)->toBe(DocumentStatus::Unknown)
+        ->and($document->document_id)->toBe(7001);
+    useMoloniSettings(['company_id' => 5]);
+    Order::$referenceUsing = fn () => 'RENUMBERED';
+
+    expect(fn () => Moloni::reissue($document))->toThrow(MoloniException::class, 'before reissuing it')
+        ->and($document->refresh()->status)->toBe(DocumentStatus::Unknown);
+
+    Moloni::reconcile($document);
+
+    expect($document->refresh()->status)->toBe(DocumentStatus::Issued)
+        ->and($document->document_number)->toBe('S/1')
+        ->and($ledger->inserts)->toBe(1);
+})->with(FakeLedger::platforms());
