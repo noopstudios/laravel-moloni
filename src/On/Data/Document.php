@@ -8,6 +8,7 @@ namespace Noop\Moloni\On\Data;
 final readonly class Document
 {
     /**
+     * @param  string|null  $dueDate  As Moloni ON returns it (Y-m-d); null on a receipt and a credit note.
      * @param  int|null  $netCents  Null on a receipt, as $taxCents.
      * @param  list<DocumentLine>  $lines  Empty on a receipt.
      * @param  list<DocumentRelation>  $origins  The documents this one settles, credits or converts.
@@ -15,6 +16,7 @@ final readonly class Document
      */
     public function __construct(
         public DocumentHeader $header,
+        public ?string $dueDate,
         public ?int $netCents,
         public ?int $taxCents,
         public array $lines,

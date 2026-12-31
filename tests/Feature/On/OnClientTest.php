@@ -43,7 +43,7 @@ function onRow(array $overrides = []): array
 {
     return [
         'documentId' => 7001, 'documentTypeId' => 1, 'documentSetId' => 41, 'documentSetName' => '2026', 'number' => 8,
-        'date' => '2026-12-31T10:00:00.000Z', 'status' => 1, 'nullified' => false, 'ourReference' => '#ORDER-1', 'entityVat' => '509999999',
+        'date' => '2026-12-31T10:00:00.000Z', 'status' => 1, 'nullified' => false, 'ourReference' => '#ORDER-1', 'entityVat' => '509999999', 'entityNumber' => 'GR26-C1',
         'documentCalculationsMode' => 1, 'totalValue' => 40.01, 'reconciledValue' => 10, 'remainingReconciledValue' => 30.01, 'customerId' => 301,
         ...$overrides,
     ];
@@ -231,18 +231,19 @@ it('numbers the lines in sequence whatever their keys', function () {
 
 it('reads a document with its lines and relations', function () {
     FakeOn::answers(['invoice' => FakeOn::node(onRow([
-        'grossValue' => 34.39, 'taxesValue' => 5.62,
+        'expirationDate' => '2027-01-30', 'grossValue' => 34.39, 'taxesValue' => 5.62,
         'products' => [[
             'documentProductId' => 51, 'productId' => 900, 'name' => 'Taxed', 'summary' => null, 'ordering' => 1, 'qty' => 0.333, 'price' => 8.1, 'discount' => 0,
             'exemptionReason' => null, 'relatedDocumentId' => 6000, 'relatedDocumentProductId' => 40, 'taxes' => [['taxId' => 82, 'value' => 23]],
         ]],
-        'relatedWith' => [['value' => 40.01, 'appliedValue' => 40.01, 'relatedDocument' => ['documentId' => 6000, 'documentTypeId' => 13, 'nullified' => false]]],
-        'relatedIn' => [['value' => 10, 'appliedValue' => 0, 'mainDocument' => ['documentId' => 8000, 'documentTypeId' => 3, 'nullified' => true]]],
+        'relatedWith' => [['value' => 40.01, 'appliedValue' => 40.01, 'relatedDocument' => ['documentId' => 6000, 'documentTypeId' => 13, 'status' => 1, 'nullified' => false]]],
+        'relatedIn' => [['value' => 10, 'appliedValue' => 0, 'mainDocument' => ['documentId' => 8000, 'documentTypeId' => 3, 'status' => 0, 'nullified' => true]]],
     ]))]);
 
     $document = FakeOn::client()->document(DocumentType::Invoice, 7001);
 
     expect($document->header->totalCents)->toBe(4001)
+        ->and([$document->header->customerNumber, $document->dueDate])->toBe(['GR26-C1', '2027-01-30'])
         ->and($document->header->settledCents)->toBe(1000)
         ->and($document->header->outstandingCents)->toBe(3001)
         ->and([$document->netCents, $document->taxCents])->toBe([3439, 562])
@@ -250,8 +251,8 @@ it('reads a document with its lines and relations', function () {
         ->and($document->lines[0]->quantity)->toBe(0.333)
         ->and($document->lines[0]->taxes)->toEqual([new LineTax(82, 23)])
         ->and($document->lines[0]->originLineId)->toBe(40)
-        ->and($document->origins)->toEqual([new DocumentRelation(6000, 13, DocumentType::Proforma, false, 4001, 4001)])
-        ->and($document->dependants)->toEqual([new DocumentRelation(8000, 3, DocumentType::CreditNote, true, 1000, 0)]);
+        ->and($document->origins)->toEqual([new DocumentRelation(6000, 13, DocumentType::Proforma, true, false, 4001, 4001)])
+        ->and($document->dependants)->toEqual([new DocumentRelation(8000, 3, DocumentType::CreditNote, false, true, 1000, 0)]);
 });
 
 it('reads a receipt without asking for lines', function () {

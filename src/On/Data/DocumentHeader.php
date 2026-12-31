@@ -11,7 +11,7 @@ use Noop\Moloni\On\Row;
  */
 final readonly class DocumentHeader
 {
-    public const FIELDS = 'documentId documentTypeId documentSetId documentSetName number date status nullified ourReference entityVat documentCalculationsMode totalValue reconciledValue remainingReconciledValue ... on DocumentWithCustomer { customerId }';
+    public const FIELDS = 'documentId documentTypeId documentSetId documentSetName number date status nullified ourReference entityVat entityNumber documentCalculationsMode totalValue reconciledValue remainingReconciledValue ... on DocumentWithCustomer { customerId }';
 
     /**
      * @param  DocumentType|null  $type  Null for a type the package does not issue.
@@ -34,6 +34,7 @@ final readonly class DocumentHeader
         public bool $isNullified,
         public ?string $reference,
         public ?int $customerId,
+        public ?string $customerNumber,
         public ?string $vat,
         public ?int $calculationsMode,
         public int $totalCents,
@@ -55,6 +56,7 @@ final readonly class DocumentHeader
             isNullified: $row->bool('nullified'),
             reference: $row->nullableString('ourReference'),
             customerId: $row->nullableInt('customerId'),
+            customerNumber: $row->nullableString('entityNumber'),
             vat: $row->nullableString('entityVat'),
             calculationsMode: $row->nullableInt('documentCalculationsMode'),
             totalCents: $row->cents('totalValue'),

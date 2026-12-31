@@ -9,7 +9,7 @@
  * MOLONI_ON_API_KEY and MOLONI_ON_SANDBOX_COMPANY_ID come from the environment or from that file
  * (default: .env.sandbox in the repository root, git-ignored). Without both, every test is skipped.
  *
- * Every run issues real, irreversible documents (about eight) in that company, in the default
+ * Every run issues real, irreversible documents (about ten) in that company, in the default
  * series, dated now, for a fictitious customer. Never use a company that communicates with the tax
  * authority.
  */
@@ -24,6 +24,7 @@ use Noop\Moloni\On\Data\Company;
 use Noop\Moloni\On\Data\Country;
 use Noop\Moloni\On\Data\CustomerInput;
 use Noop\Moloni\On\Data\DocumentInput;
+use Noop\Moloni\On\Data\DocumentLine;
 use Noop\Moloni\On\Data\LineInput;
 use Noop\Moloni\On\Data\MaturityDate;
 use Noop\Moloni\On\Data\PaymentInput;
@@ -59,7 +60,8 @@ function onSandboxValue(string $name): string
 {
     $value = getenv($name);
 
-    if (! is_string($value) || $value === '') {
+    // phpunit.xml.dist pins credentials to "(null)", so that no ordinary test finds them.
+    if (! is_string($value) || in_array($value, ['', '(null)'], true)) {
         $path = getenv('MOLONI_SANDBOX_ENV') ?: dirname(__DIR__, 3).'/.env.sandbox';
         $value = is_file($path) ? (Dotenv::parse((string) file_get_contents($path))[$name] ?? null) : null;
     }
@@ -131,6 +133,19 @@ function onSandboxDocument(DocumentType $type, ?array $lines = null): DocumentIn
     );
 }
 
+/**
+ * The lines that convert a pro-forma whole.
+ *
+ * @return list<LineInput>
+ */
+function onSandboxLinesFrom(int $proformaId): array
+{
+    return array_map(fn (DocumentLine $line) => new LineInput(
+        $line->productId, $line->name, $line->quantity, $line->unitNetPrice, $line->taxes[0]->rate ?? 0.0, $line->taxes[0]->taxId ?? null,
+        $line->taxes === [] ? $line->exemptionReason : null, $line->summary, $proformaId, $line->id,
+    ), onSandbox()->document(DocumentType::Proforma, $proformaId)->lines);
+}
+
 it('reads the lists for the settings', function () {
     $client = onSandbox();
 
@@ -174,6 +189,7 @@ it('issues an invoice, settles part of it, nullifies the receipt and fetches the
 
     expect(array_column($found, 'id'))->toBe([$id])
         ->and($found[0])->toEqual($document->header)
+        ->and([$document->header->customerNumber, $document->dueDate])->toBe([ON_SANDBOX_CUSTOMER, $input->dueDate])
         ->and($document->header->isClosed)->toBeTrue()
         ->and($document->header->calculationsMode)->toBe(1)
         ->and($document->header->totalCents)->toBe($input->amounts()->totalCents())
@@ -236,15 +252,24 @@ it('issues an invoice-receipt and credits part of it', function () {
 it('converts a pro-forma once', function () {
     $client = onSandbox();
     $id = $client->createProforma(onSandboxDocument(DocumentType::Proforma));
-    $lines = array_map(fn ($line) => new LineInput(
-        $line->productId, $line->name, $line->quantity, $line->unitNetPrice, $line->taxes[0]->rate ?? 0.0, $line->taxes[0]->taxId ?? null,
-        $line->taxes === [] ? $line->exemptionReason : null, $line->summary, $id, $line->id,
-    ), $client->document(DocumentType::Proforma, $id)->lines);
+    $lines = onSandboxLinesFrom($id);
     $invoiceId = $client->createInvoice(onSandboxDocument(DocumentType::Invoice, $lines));
 
     expect($client->document(DocumentType::Invoice, $invoiceId)->origins[0]->documentId)->toBe($id)
         ->and($client->document(DocumentType::Proforma, $id)->header->outstandingCents)->toBe(0)
         ->and(catchMoloniException(fn () => $client->createInvoice(onSandboxDocument(DocumentType::Invoice, $lines)))->type)->toBe(FailureType::Validation);
+});
+
+it('converts a pro-forma to an invoice-receipt', function () {
+    $client = onSandbox();
+    $id = $client->createProforma(onSandboxDocument(DocumentType::Proforma));
+    $input = onSandboxDocument(DocumentType::InvoiceReceipt, onSandboxLinesFrom($id));
+    $receiptId = $client->createInvoiceReceipt($input, onSandboxPayment($input->amounts()->totalCents()));
+    $document = $client->document(DocumentType::InvoiceReceipt, $receiptId);
+
+    expect([$document->origins[0]->documentId, $document->origins[0]->valueCents])->toBe([$id, $input->amounts()->totalCents()])
+        ->and($document->header->totalCents)->toBe($input->amounts()->totalCents())
+        ->and($client->document(DocumentType::Proforma, $id)->header->outstandingCents)->toBe(0);
 });
 
 it('is refused as another type, an unknown document or a bad key', function () {

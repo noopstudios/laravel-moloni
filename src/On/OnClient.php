@@ -30,6 +30,7 @@ use Noop\Moloni\On\Data\ProductInput;
 use Noop\Moloni\On\Data\ReceiptInput;
 use Noop\Moloni\On\Data\Tax;
 use Noop\Moloni\Support\Message;
+use SensitiveParameter;
 use Throwable;
 
 /**
@@ -138,12 +139,14 @@ class OnClient
     public function document(DocumentType $type, int $documentId): Document
     {
         $operation = OnDocumentType::operation($type);
-        $relation = fn (string $side) => "{ value appliedValue {$side} { documentId documentTypeId nullified } }";
+        $relation = fn (string $side) => "{ value appliedValue {$side} { documentId documentTypeId status nullified } }";
         // A receipt has no lines, and only a total.
         $isReceipt = $type === DocumentType::Receipt;
+        $hasDueDate = ! $isReceipt && $type !== DocumentType::CreditNote;
         $fields = DocumentHeader::FIELDS
             .' relatedWith '.$relation('relatedDocument')
             .' relatedIn '.$relation('mainDocument')
+            .($hasDueDate ? ' expirationDate' : '')
             .($isReceipt ? '' : ' grossValue taxesValue products { '.DocumentLine::FIELDS.' }');
 
         $data = $this->connector->read(
@@ -165,6 +168,7 @@ class OnClient
 
         return new Document(
             header: $header,
+            dueDate: $row->nullableString('expirationDate'),
             netCents: $isReceipt ? null : $row->cents('grossValue'),
             taxCents: $isReceipt ? null : $row->cents('taxesValue'),
             lines: $isReceipt ? [] : array_map(DocumentLine::fromRow(...), $row->rows('products')),
@@ -668,7 +672,7 @@ class OnClient
     /**
      * No exception thrown here carries the URL, whose token gives access to the document.
      */
-    private function download(string $url, int $documentId): string
+    private function download(#[SensitiveParameter] string $url, int $documentId): string
     {
         try {
             $response = Http::timeout(OnConnector::timeout())->connectTimeout(OnConnector::CONNECT_TIMEOUT)->withoutRedirecting()->get($url);

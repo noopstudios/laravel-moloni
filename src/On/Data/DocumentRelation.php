@@ -12,6 +12,7 @@ use Noop\Moloni\On\Row;
 final readonly class DocumentRelation
 {
     /**
+     * @param  bool  $isClosed  False on a draft.
      * @param  int  $valueCents  The value given to the relation.
      * @param  int  $appliedCents  What it took off the origin's debt: 0 for a credit note on a paid document.
      */
@@ -19,6 +20,7 @@ final readonly class DocumentRelation
         public int $documentId,
         public int $typeId,
         public ?DocumentType $type,
+        public bool $isClosed,
         public bool $isNullified,
         public int $valueCents,
         public int $appliedCents,
@@ -35,6 +37,7 @@ final readonly class DocumentRelation
             $other->int('documentId'),
             $other->int('documentTypeId'),
             OnDocumentType::fromId($other->int('documentTypeId')),
+            $other->int('status') === 1,
             $other->bool('nullified'),
             $row->cents('value'),
             $row->cents('appliedValue'),
