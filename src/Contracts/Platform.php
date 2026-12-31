@@ -51,7 +51,7 @@ interface Platform
      * what the credit note takes off the origin's debt (the frozen applied_cents), Moloni ON the
      * credit note's total.
      *
-     * @param  CarbonImmutable  $today  The date of the document.
+     * @param  CarbonImmutable  $today  The day of the document, at midnight in Portugal's calendar. A platform that orders documents by time, as Moloni ON does, sets the time itself when it sends.
      * @return array<string, mixed> Only for insert(): its shape is the platform's own.
      *
      * @throws MoloniException
