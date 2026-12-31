@@ -181,15 +181,34 @@ class InvoiceDocument extends Model
     }
 
     /**
+     * The platform it was requested on, read from the database when this model was loaded without
+     * the column. It throws when the table has no such column yet: guessing could act on, or give up
+     * on, the wrong document.
+     */
+    public function recordedPlatform(): string
+    {
+        // Raw, as a missing attribute throws in a host that prevents accessing them.
+        $platform = $this->getAttributes()['platform'] ?? $this->fresh()?->getAttributes()['platform'] ?? null;
+
+        if (! is_string($platform)) {
+            throw new LogicException("The Moloni platform of document {$this->getKey()} cannot be read: run the migrations of laravel-moloni.");
+        }
+
+        return $platform;
+    }
+
+    /**
      * Refuses (Validation) to act on a document of another Moloni platform than the configured one,
      * where its id would name some other document, or none.
      */
     public function assertOnPlatform(): void
     {
-        if ($this->platform !== app(Platform::class)->key()) {
+        $platform = $this->recordedPlatform();
+
+        if ($platform !== app(Platform::class)->key()) {
             throw new MoloniException(Message::get('The document :document belongs to another Moloni platform (:platform), so the package cannot act on it.', [
                 'document' => $this->document_number ?? $this->reference,
-                'platform' => $this->platform,
+                'platform' => $platform,
             ]), FailureType::Validation);
         }
     }
@@ -279,7 +298,7 @@ class InvoiceDocument extends Model
             return [];
         }
 
-        $known = self::query()->where('platform', $this->platform)->where('company_id', $this->company_id)->whereIn('document_id', $ids)->pluck('document_id')->all();
+        $known = self::query()->where('platform', $this->recordedPlatform())->where('company_id', $this->company_id)->whereIn('document_id', $ids)->pluck('document_id')->all();
 
         return array_values(array_diff(array_map(intval(...), $ids), $known));
     }

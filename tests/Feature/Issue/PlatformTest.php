@@ -1,6 +1,7 @@
 <?php
 
 use Illuminate\Support\Carbon;
+use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Http;
 use Noop\Moloni\Classic\ClassicPlatform;
 use Noop\Moloni\Contracts\Platform;
@@ -9,6 +10,7 @@ use Noop\Moloni\Data\PaymentData;
 use Noop\Moloni\Enums\DocumentStatus;
 use Noop\Moloni\Enums\DocumentType;
 use Noop\Moloni\Enums\FailureType;
+use Noop\Moloni\Events\DocumentFailed;
 use Noop\Moloni\Exceptions\MoloniException;
 use Noop\Moloni\Facades\Moloni;
 use Noop\Moloni\Jobs\IssueDocument;
@@ -160,4 +162,47 @@ it('lists a dependant recorded only on another platform as not adopted', functio
     platformOther(DocumentType::Receipt);
 
     expect($invoice->unadoptedDependantIds())->toBe([7001]);
+});
+
+it('acts on a document loaded without its platform', function () {
+    fakeMoloniIssuing(['*/documents/getPDFLink/*' => ['url' => 'https://www.moloni.pt/downloads/index.php?action=getDownload&h=abc&d=7001']]);
+    $document = InvoiceDocument::factory()->invoice()->issued()->create(['company_id' => 5, 'document_id' => 7001]);
+    $other = platformOther();
+    $columns = ['id', 'status', 'reference', 'document_id', 'document_number', 'company_id', 'type'];
+
+    expect(Moloni::pdfLink(InvoiceDocument::query()->select($columns)->findOrFail($document->id)))->toContain('d=7001')
+        ->and(fn () => Moloni::pdfLink(InvoiceDocument::query()->select($columns)->findOrFail($other->id)))
+        ->toThrow(MoloniException::class, 'belongs to another Moloni platform (on)');
+});
+
+it('leaves a queued document as it is until the platform migration has run', function (DocumentStatus $status) {
+    Http::fake();
+    Event::fake([DocumentFailed::class]);
+    $document = InvoiceDocument::factory()->for(Order::create(), 'invoiceable')->create(['status' => $status, 'company_id' => 5]);
+    /** @var callable(): void $down */
+    $down = [require __DIR__.'/../../../database/migrations/2026_12_31_000001_add_platform_to_invoice_documents_table.php', 'down'];
+    /** @var callable(): void $up */
+    $up = [require __DIR__.'/../../../database/migrations/2026_12_31_000001_add_platform_to_invoice_documents_table.php', 'up'];
+    $down();
+
+    try {
+        expect(fn () => runIssueJob($document))->toThrow(LogicException::class, 'run the migrations of laravel-moloni')
+            ->and($document->fresh()?->status)->toBe($status)
+            ->and($document->fresh()?->error_type)->toBeNull();
+    } finally {
+        $up();
+    }
+
+    Http::assertNothingSent();
+    Event::assertNotDispatched(DocumentFailed::class);
+})->with(['pending' => DocumentStatus::Pending, 'issuing' => DocumentStatus::Issuing]);
+
+it('still reads the number and status of a document whose total is malformed', function () {
+    fakeMoloniIssuing(['*/documents/getOne/*' => moloniDocumentRow(['status' => 2, 'net_value' => '123.00 '])]);
+
+    $remote = app(Platform::class)->document(DocumentType::Invoice, 7001);
+
+    expect($remote->number)->toBe('GR/8')
+        ->and($remote->totalCents)->toBeNull()
+        ->and($remote->cancelled)->toBeTrue();
 });

@@ -217,13 +217,15 @@ class IssueDocument implements ShouldBeUnique, ShouldQueue
             return;
         }
 
-        if ($platform->key() !== $document->platform) {
+        $requestedOn = $document->recordedPlatform();
+
+        if ($platform->key() !== $requestedOn) {
             // As for another company, below.
             $this->settle(
                 $document,
                 $document->status === DocumentStatus::Pending ? DocumentStatus::Failed : DocumentStatus::Unknown,
                 self::PLATFORM_CHANGED,
-                Message::get('The document was requested on the Moloni platform :platform, which is no longer the configured platform.', ['platform' => $document->platform]),
+                Message::get('The document was requested on the Moloni platform :platform, which is no longer the configured platform.', ['platform' => $requestedOn]),
             );
 
             return;

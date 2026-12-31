@@ -3,6 +3,7 @@
 namespace Noop\Moloni\Classic;
 
 use Brick\Math\BigDecimal;
+use Brick\Math\Exception\MathException;
 use Brick\Math\RoundingMode;
 use Carbon\CarbonImmutable;
 use Closure;
@@ -53,9 +54,16 @@ class ClassicPlatform implements Platform
         $row = $this->client()->document($documentId);
         $status = $row['status'] ?? null;
 
+        try {
+            $totalCents = MoloniClient::cents($row['net_value'] ?? null);
+        } catch (MathException) {
+            // Numeric for PHP only (a trailing space, say): the number and status still count.
+            $totalCents = null;
+        }
+
         return new RemoteDocument(
             number: MoloniClient::documentNumber($row),
-            totalCents: MoloniClient::cents($row['net_value'] ?? null),
+            totalCents: $totalCents,
             cancelled: is_numeric($status) && (int) $status === 2,
         );
     }
