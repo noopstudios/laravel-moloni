@@ -11,6 +11,7 @@ All notable changes to this package are documented here. The format follows [Kee
 - Moloni ON (molonion.pt), with `MOLONI_PLATFORM=on` and `MOLONI_ON_API_KEY` (`moloni.on.api_key`, `moloni.on.timeout`): pro-formas, invoices, invoice-receipts, receipts, credit notes, conversion, cancellation, reconciliation, adoption, PDFs, settings and `moloni:check`, through the same public API. One platform per installation; `classic` stays the default. Not yet proven with a Portuguese company; see the README for that and for what differs (VAT rounding, limits, PDF links, payment dates).
 - `invoice_documents.platform`: a document belongs to the platform it was requested on, and every operation on a document of another one is refused.
 - `Noop\Moloni\Contracts\Platform`: what a Moloni platform does for the package. `catalogOptions(CatalogList $list)` gives the lists of either platform for a settings screen.
+- `Moloni::referenceFor(Invoiceable $invoiceable): string`: the exact reference the package sends for an invoiceable.
 - With Moloni ON, a lost document that is not found is only sent again 5 minutes after the lost request; the job waits in the queue. Nothing changes on classic.
 
 ### Changed

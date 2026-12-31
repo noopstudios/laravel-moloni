@@ -1,8 +1,12 @@
 <?php
 
+use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Queue\Jobs\FakeJob;
 use Illuminate\Support\Carbon;
+use Illuminate\Support\Facades\Artisan;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Queue;
+use Illuminate\Support\Facades\Schema;
 use Noop\Moloni\Data\CreditLine;
 use Noop\Moloni\Data\CustomerData;
 use Noop\Moloni\Data\InvoiceData;
@@ -443,3 +447,60 @@ it('still fails a document that was never sent when it cannot look for it', func
 
     expect(psGiveUp($document)->status)->toBe(DocumentStatus::Failed);
 })->with(FakeLedger::platforms())->with([401, 503]);
+
+it('looks again for a lost document on a sync queue once the wait is over', function () {
+    $ledger = FakeLedger::open('on');
+    $ledger->loseNextRequest();
+    $document = Moloni::invoice(psOrder());
+
+    // Too early: nothing is sent, and no worker comes back for it.
+    Moloni::reconcile($document);
+    expect($document->refresh()->status)->toBe(DocumentStatus::Unknown)
+        ->and($ledger->inserts)->toBe(1);
+
+    travel(300)->seconds();
+    Moloni::reconcile($document);
+
+    expect($document->refresh()->status)->toBe(DocumentStatus::Issued)
+        ->and($ledger->inserts)->toBe(2);
+});
+
+it('keeps one job per document while it waits on a real queue', function () {
+    $ledger = FakeLedger::open('on');
+    $ledger->loseNextRequest();
+    $document = Moloni::invoice(psOrder());
+    Schema::create('jobs', function (Blueprint $table) {
+        $table->id();
+        $table->string('queue')->index();
+        $table->longText('payload');
+        $table->unsignedTinyInteger('attempts');
+        $table->unsignedInteger('reserved_at')->nullable();
+        $table->unsignedInteger('available_at');
+        $table->unsignedInteger('created_at');
+    });
+    config(['moloni.queue_connection' => 'database']);
+
+    Moloni::reconcile($document);
+    Artisan::call('queue:work', ['connection' => 'database', '--once' => true]);
+    Moloni::reconcile($document);
+
+    expect(DB::table('jobs')->count())->toBe(1)
+        ->and(DB::table('jobs')->value('available_at'))->toBe(now()->addSeconds(300)->getTimestamp());
+
+    travel(300)->seconds();
+    Artisan::call('queue:work', ['connection' => 'database', '--once' => true]);
+
+    expect($document->refresh()->status)->toBe(DocumentStatus::Issued)
+        ->and($ledger->inserts)->toBe(2)
+        ->and(DB::table('jobs')->count())->toBe(0);
+});
+
+it('tells the reference it sends', function (string $platform) {
+    $ledger = FakeLedger::open($platform);
+    $order = psOrder();
+    $document = Moloni::invoice($order);
+
+    expect(Moloni::referenceFor($order))->toBe('#ORDER-'.$order->id)
+        ->and($document->reference)->toBe(Moloni::referenceFor($order))
+        ->and($ledger->documents[(int) $document->document_id]['reference'])->toBe(Moloni::referenceFor($order));
+})->with(FakeLedger::platforms());

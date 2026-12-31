@@ -829,6 +829,15 @@ class Moloni
     }
 
     /**
+     * Exactly what an invoice, invoice-receipt or pro-forma of the invoiceable carries in Moloni as
+     * the package's reference, and is searched for by when reconciling. It calls nothing.
+     */
+    public function referenceFor(Invoiceable $invoiceable): string
+    {
+        return '#'.$invoiceable->invoiceReference();
+    }
+
+    /**
      * The bytes of the document's PDF, downloaded from Moloni every time,
      * for an application that stores or sends the PDF itself.
      */
@@ -930,8 +939,7 @@ class Moloni
             throw new MoloniException(__('The invoiceable has no reference to issue the document with.'), FailureType::Validation);
         }
 
-        // Exactly what is sent to Moloni as the package's reference, and searched for when reconciling.
-        $reference ??= '#'.$invoiceable->invoiceReference();
+        $reference ??= $this->referenceFor($invoiceable);
         app(Platform::class)->assertRequestable($reference, $invoice);
         $vat = $invoice->customer->vat;
 

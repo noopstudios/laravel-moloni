@@ -25,6 +25,7 @@ use Noop\Moloni\Testing\MoloniFake;
  * @method static InvoiceDocument reissue(InvoiceDocument $document, ?PaymentData $payment = null, ?int $dueInDays = null)
  * @method static void retry(InvoiceDocument $document)
  * @method static void reconcile(InvoiceDocument $document)
+ * @method static string referenceFor(Invoiceable $invoiceable)
  * @method static string pdfLink(InvoiceDocument $document)
  * @method static string pdfBytes(InvoiceDocument $document)
  *

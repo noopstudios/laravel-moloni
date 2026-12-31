@@ -196,7 +196,7 @@ O que é diferente no Moloni ON:
 Um `Invoiceable` é um modelo Eloquent (uma encomenda, uma reserva, um período de subscrição). Implementa três métodos:
 
 - `toInvoiceData()`: o cliente e as linhas a faturar. É lido uma só vez, quando o documento é pedido, e fica congelado na linha do documento.
-- `invoiceReference()`: a referência da aplicação (ex.: o número da encomenda). No Moloni fica como `#referência`.
+- `invoiceReference()`: a referência da aplicação (ex.: o número da encomenda). No Moloni fica como `#referência`; `Moloni::referenceFor($order)` devolve-a tal como é enviada, por exemplo para verificar os limites da plataforma antes de cobrar: `app(\Noop\Moloni\Contracts\Platform::class)->assertRequestable(Moloni::referenceFor($order), $order->toInvoiceData())`.
 - `customerKey()`: o id estável do cliente da aplicação. O pacote não o chama: o número do cliente no Moloni é construído a partir de `CustomerData::$key`, por isso passe-o aí (como no exemplo abaixo).
 
 ```php
