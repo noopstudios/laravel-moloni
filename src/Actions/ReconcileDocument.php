@@ -318,6 +318,7 @@ class ReconcileDocument
     private function recordedElsewhere(InvoiceDocument $document, int $documentId): bool
     {
         return InvoiceDocument::query()
+            ->where('platform', $document->platform)
             ->where('company_id', $document->company_id)
             ->where('document_id', $documentId)
             ->whereKeyNot($document->getKey())

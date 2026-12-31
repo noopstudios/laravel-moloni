@@ -8,6 +8,8 @@ use Illuminate\Database\Eloquent\Collection;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\UniqueConstraintViolationException;
 use InvalidArgumentException;
+use Noop\Moloni\Classic\ClassicPlatform;
+use Noop\Moloni\Contracts\Platform;
 use Noop\Moloni\Data\CustomerData;
 use Noop\Moloni\Data\InvoiceData;
 use Noop\Moloni\Data\InvoiceLine;
@@ -33,7 +35,7 @@ use Throwable;
  * DocumentIssued never fires: hosts react to it (e.g. by emailing the document), and an adopted
  * document was issued, and sent, long ago.
  *
- * One row per (company_id, document_id): adopting again returns it, when it is the same type for
+ * One row per (platform, company_id, document_id): adopting again returns it, when it is the same type for
  * the same invoiceable, issued or superseded (and, for a known document, of the same total). The
  * row is inserted in a savepoint, so adopting inside a host transaction survives a concurrent
  * adoption of the same document (on PostgreSQL a failed insert would otherwise abort the host
@@ -91,10 +93,11 @@ class AdoptDocument
         $owner = $this->owner($type, $documentId, $invoiceable);
         $companyId = app(MoloniSettings::class)->companyIdOrNull()
             ?? throw new MoloniException(Message::get('No Moloni company is configured.'), FailureType::Validation);
+        $platform = app(Platform::class)->key();
 
         // A plain read: a repeated call needs nothing from Moloni. A concurrent first call is
         // caught by the unique key when inserting.
-        $existing = InvoiceDocument::query()->where('company_id', $companyId)->where('document_id', $documentId)->first();
+        $existing = InvoiceDocument::query()->where('platform', $platform)->where('company_id', $companyId)->where('document_id', $documentId)->first();
 
         if ($existing !== null) {
             return $this->same($existing, $type, $owner);
@@ -140,6 +143,7 @@ class AdoptDocument
 
         $attributes = [
             'type' => $type,
+            'platform' => $platform,
             'company_id' => $companyId,
             'document_set_id' => is_numeric($row['document_set_id'] ?? null) ? (int) $row['document_set_id'] : null,
             'reference' => $reference,
@@ -156,7 +160,7 @@ class AdoptDocument
 
         $credited = $row['products'] ?? null;
 
-        return $this->record($attributes, $this->localTargets($companyId, $amounts, $reference), $owner, self::SOURCE_MOLONI, is_array($credited) ? $credited : [], $originProducts);
+        return $this->record($attributes, $this->localTargets($platform, $companyId, $amounts, $reference), $owner, self::SOURCE_MOLONI, is_array($credited) ? $credited : [], $originProducts);
     }
 
     /**
@@ -166,7 +170,8 @@ class AdoptDocument
     public function fromKnown(KnownDocument $known, ?Model $invoiceable): InvoiceDocument
     {
         $owner = $this->owner($known->type, $known->documentId, $invoiceable);
-        $existing = InvoiceDocument::query()->where('company_id', $known->companyId)->where('document_id', $known->documentId)->first();
+        $platform = app(Platform::class)->key();
+        $existing = InvoiceDocument::query()->where('platform', $platform)->where('company_id', $known->companyId)->where('document_id', $known->documentId)->first();
 
         if ($existing !== null) {
             return $this->same($existing, $known->type, $owner, $known->totalCents);
@@ -187,6 +192,7 @@ class AdoptDocument
 
         return $this->record([
             'type' => $known->type,
+            'platform' => $platform,
             'company_id' => $known->companyId,
             'reference' => $known->reference,
             'expected_total_cents' => $known->totalCents,
@@ -196,6 +202,14 @@ class AdoptDocument
             'issued_at' => $issuedAt,
             'payload' => ['adopted' => ['source' => self::SOURCE_KNOWN, 'creditable' => false]],
         ], $targets, $owner, self::SOURCE_KNOWN, null, null);
+    }
+
+    /**
+     * Classic keys carry no platform: rows adopted before there was one hold them.
+     */
+    private static function operationKey(string $platform, int $companyId, int $documentId): string
+    {
+        return ($platform === ClassicPlatform::KEY ? 'adopt' : "adopt:{$platform}").":{$companyId}:{$documentId}";
     }
 
     /**
@@ -325,13 +339,13 @@ class AdoptDocument
      * @param  array<int, int>  $amounts  Moloni id => cents.
      * @return array<int, int> Row id => cents.
      */
-    private function localTargets(int $companyId, array $amounts, string $reference): array
+    private function localTargets(string $platform, int $companyId, array $amounts, string $reference): array
     {
         if ($amounts === []) {
             return [];
         }
 
-        $local = InvoiceDocument::query()->where('company_id', $companyId)->whereIn('document_id', array_keys($amounts))->pluck('id', 'document_id');
+        $local = InvoiceDocument::query()->where('platform', $platform)->where('company_id', $companyId)->whereIn('document_id', array_keys($amounts))->pluck('id', 'document_id');
         $targets = [];
 
         foreach ($amounts as $moloniId => $cents) {
@@ -360,6 +374,8 @@ class AdoptDocument
     {
         /** @var DocumentType $type */
         $type = $attributes['type'];
+        /** @var string $platform */
+        $platform = $attributes['platform'];
         /** @var int $companyId */
         $companyId = $attributes['company_id'];
         /** @var int $documentId */
@@ -369,14 +385,14 @@ class AdoptDocument
         $totalCents = $source === self::SOURCE_KNOWN ? (int) $attributes['expected_total_cents'] : null;
         $connection = (new InvoiceDocument)->getConnection();
 
-        return $connection->transaction(function () use ($connection, $attributes, $targets, $owner, $source, $credited, $originProducts, $type, $companyId, $documentId, $reference, $totalCents) {
+        return $connection->transaction(function () use ($connection, $attributes, $targets, $owner, $source, $credited, $originProducts, $type, $platform, $companyId, $documentId, $reference, $totalCents) {
             $locked = $this->lockTargets($type, $targets, $companyId, $source, $reference);
 
             if ($locked->isNotEmpty()) {
                 // Adopted by another transaction while this one waited for the documents it acts
                 // on, whose allocations it already counts: a locking read sees it even under a
                 // host transaction's older snapshot.
-                $existing = InvoiceDocument::query()->where('company_id', $companyId)->where('document_id', $documentId)->lockForUpdate()->first();
+                $existing = InvoiceDocument::query()->where('platform', $platform)->where('company_id', $companyId)->where('document_id', $documentId)->lockForUpdate()->first();
 
                 if ($existing !== null) {
                     return $this->same($existing, $type, $owner, $totalCents);
@@ -384,6 +400,7 @@ class AdoptDocument
             }
 
             $unconfirmed = InvoiceDocument::query()
+                ->where('platform', $platform)
                 ->where('company_id', $companyId)
                 ->where('type', $type)
                 ->where('reference', $reference)
@@ -428,10 +445,10 @@ class AdoptDocument
             }
 
             try {
-                return $connection->transaction(function () use ($attributes, $payload, $owner, $targets, $companyId, $documentId) {
+                return $connection->transaction(function () use ($attributes, $payload, $owner, $targets, $platform, $companyId, $documentId) {
                     $document = new InvoiceDocument([
                         ...$attributes,
-                        'operation_key' => "adopt:{$companyId}:{$documentId}",
+                        'operation_key' => self::operationKey($platform, $companyId, $documentId),
                         'status' => DocumentStatus::Issued,
                         'currency' => 'EUR',
                         // Honest: it exists in Moloni.
@@ -455,7 +472,7 @@ class AdoptDocument
             } catch (UniqueConstraintViolationException) {
                 // Adopted concurrently (a locking read sees it under a host transaction's older
                 // snapshot), or the invoiceable's live slot is taken by another document.
-                $existing = InvoiceDocument::query()->where('company_id', $companyId)->where('document_id', $documentId)->lockForUpdate()->first();
+                $existing = InvoiceDocument::query()->where('platform', $platform)->where('company_id', $companyId)->where('document_id', $documentId)->lockForUpdate()->first();
 
                 if ($existing === null) {
                     throw new MoloniException(Message::get('Another live document already exists for :reference.', ['reference' => $reference]), FailureType::Validation);
@@ -511,6 +528,7 @@ class AdoptDocument
                 ]), FailureType::Validation);
             }
 
+            $document->assertOnPlatform();
             // Not while it is being cancelled (Moloni::cancel() holds its lock).
             IssueDocument::assertNotBeingCancelled($document);
         }

@@ -20,6 +20,7 @@ use InvalidArgumentException;
 use Noop\Moloni\Actions\ReconcileDocument;
 use Noop\Moloni\Actions\RequestCreditNote;
 use Noop\Moloni\Actions\RequestReceipt;
+use Noop\Moloni\Contracts\Platform;
 use Noop\Moloni\Data\InvoiceData;
 use Noop\Moloni\Data\InvoiceLine;
 use Noop\Moloni\Data\PaymentData;
@@ -73,6 +74,8 @@ class IssueDocument implements ShouldBeUnique, ShouldQueue
     public const READBACK_FAILED = 'readback_failed';
 
     public const COMPANY_CHANGED = 'company_changed';
+
+    public const PLATFORM_CHANGED = 'platform_changed';
 
     public const JOB_FAILED = 'job_failed';
 
@@ -150,6 +153,7 @@ class IssueDocument implements ShouldBeUnique, ShouldQueue
     }
 
     public function handle(
+        Platform $platform,
         MoloniClient $client,
         ReconcileDocument $reconcile,
         CustomerResolver $customers,
@@ -170,7 +174,7 @@ class IssueDocument implements ShouldBeUnique, ShouldQueue
             $document = $this->document->fresh();
 
             if ($document !== null) {
-                $this->issue($document, $client, $reconcile, $customers, $taxes, $products, $settings, $lock, $startedAt);
+                $this->issue($document, $platform, $client, $reconcile, $customers, $taxes, $products, $settings, $lock, $startedAt);
             }
         } finally {
             $lock->release();
@@ -213,6 +217,7 @@ class IssueDocument implements ShouldBeUnique, ShouldQueue
 
     private function issue(
         InvoiceDocument $document,
+        Platform $platform,
         MoloniClient $client,
         ReconcileDocument $reconcile,
         CustomerResolver $customers,
@@ -224,12 +229,24 @@ class IssueDocument implements ShouldBeUnique, ShouldQueue
     ): void {
         if ($this->needsReadBack($document)) {
             // Issued, but its number and total were never read: only read, never insert.
-            $this->repairReadBack($document, $client, $settings);
+            $this->repairReadBack($document, $platform, $client, $settings);
 
             return;
         }
 
         if (! in_array($document->status, [DocumentStatus::Pending, DocumentStatus::Issuing, DocumentStatus::Unknown], true)) {
+            return;
+        }
+
+        if ($platform->key() !== $document->platform) {
+            // As for another company, below.
+            $this->settle(
+                $document,
+                $document->status === DocumentStatus::Pending ? DocumentStatus::Failed : DocumentStatus::Unknown,
+                self::PLATFORM_CHANGED,
+                Message::get('The document was requested on the Moloni platform :platform, which is no longer the configured platform.', ['platform' => $document->platform]),
+            );
+
             return;
         }
 
@@ -335,11 +352,11 @@ class IssueDocument implements ShouldBeUnique, ShouldQueue
 
     /**
      * Reads back an issued document whose read-back failed, whatever the earlier failure was,
-     * until READBACK_HOURS after it was issued; while another company is configured it is only
-     * skipped. After that the repair is abandoned: the row stays Issued with its Moloni id, and
+     * until READBACK_HOURS after it was issued; while another company or platform is configured
+     * it is only skipped. After that the repair is abandoned: the row stays Issued with its Moloni id, and
      * moloni:recover no longer dispatches it.
      */
-    private function repairReadBack(InvoiceDocument $document, MoloniClient $client, MoloniSettings $settings): void
+    private function repairReadBack(InvoiceDocument $document, Platform $platform, MoloniClient $client, MoloniSettings $settings): void
     {
         $issuedAt = $document->issued_at ?? $document->created_at ?? now();
 
@@ -350,7 +367,7 @@ class IssueDocument implements ShouldBeUnique, ShouldQueue
             return;
         }
 
-        if ($settings->companyIdOrNull() === $document->company_id) {
+        if ($platform->key() === $document->platform && $settings->companyIdOrNull() === $document->company_id) {
             $this->finish($document, $client, announce: false);
         }
     }

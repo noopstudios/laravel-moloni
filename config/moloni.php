@@ -6,6 +6,20 @@ return [
 
     /*
     |--------------------------------------------------------------------------
+    | Platform
+    |--------------------------------------------------------------------------
+    |
+    | The Moloni platform this installation issues through. Only "classic"
+    | (api.moloni.pt) is supported for now; any other value is refused. A
+    | document belongs to the platform it was requested on, and the package
+    | never acts on a document of another one.
+    |
+    */
+
+    'platform' => env('MOLONI_PLATFORM', 'classic'),
+
+    /*
+    |--------------------------------------------------------------------------
     | Moloni API credentials
     |--------------------------------------------------------------------------
     |
