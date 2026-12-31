@@ -3,7 +3,6 @@
 namespace Noop\Moloni\Filament\Pages;
 
 use BackedEnum;
-use Closure;
 use Filament\Actions\Action;
 use Filament\Facades\Filament;
 use Filament\Forms\Components\Repeater;
@@ -18,8 +17,8 @@ use Filament\Schemas\Components\Form;
 use Filament\Schemas\Components\Section;
 use Filament\Schemas\Schema;
 use Filament\Support\Icons\Heroicon;
-use Illuminate\Support\Collection;
-use Noop\Moloni\Catalog\MoloniCatalog;
+use Noop\Moloni\Contracts\Platform;
+use Noop\Moloni\Enums\CatalogList;
 use Noop\Moloni\Exceptions\MoloniException;
 use Noop\Moloni\Policies\InvoiceDocumentPolicy;
 use Noop\Moloni\Settings\MoloniSettings;
@@ -27,7 +26,7 @@ use Noop\Moloni\Settings\SettingsCheck;
 use Noop\Moloni\Support\Message;
 
 /**
- * Edits MoloniSettings with selects fed by MoloniCatalog (cached for a day; "Refresh lists"
+ * Edits MoloniSettings with selects fed by the platform's lists (cached for a day; "Refresh lists"
  * reads them again). Saving runs the moloni:check readiness check and reports what it finds.
  * The credentials come from the environment only and are never shown here.
  *
@@ -35,9 +34,6 @@ use Noop\Moloni\Support\Message;
  */
 class ManageMoloniSettings extends Page
 {
-    /** The lists that need the configured company; they are read for the saved one. */
-    private const COMPANY_LISTS = ['documentSets', 'paymentMethods', 'maturityDates', 'taxes', 'measurementUnits', 'productCategories'];
-
     /** The settings chosen from the company lists, left as they are while those cannot be read. */
     private const COMPANY_SETTINGS = ['document_sets', 'payment_methods', 'maturity_dates', 'tax_overrides', 'default_category_id', 'default_unit_id'];
 
@@ -96,7 +92,7 @@ class ManageMoloniSettings extends Page
             ->components([
                 Section::make(__('Moloni company'))
                     ->schema([
-                        $this->catalogSelect('company_id', __('Moloni company'), 'companies'),
+                        $this->catalogSelect('company_id', __('Moloni company'), CatalogList::Companies),
                         Select::make('fiscal_zone')
                             ->label(__('Fiscal zone of the company'))
                             ->options(['PT' => __('Mainland Portugal'), 'PT-AC' => __('Azores'), 'PT-MA' => __('Madeira')])
@@ -106,44 +102,44 @@ class ManageMoloniSettings extends Page
                     ->statePath('document_sets')
                     ->columns(2)
                     ->schema([
-                        $this->catalogSelect('proforma', __('Pro forma invoice'), 'documentSets'),
-                        $this->catalogSelect('invoice', __('Invoice'), 'documentSets'),
-                        $this->catalogSelect('invoice_receipt', __('Invoice receipt'), 'documentSets'),
-                        $this->catalogSelect('receipt', __('Receipt'), 'documentSets'),
-                        $this->catalogSelect('credit_note', __('Credit note'), 'documentSets'),
+                        $this->catalogSelect('proforma', __('Pro forma invoice'), CatalogList::DocumentSets),
+                        $this->catalogSelect('invoice', __('Invoice'), CatalogList::DocumentSets),
+                        $this->catalogSelect('invoice_receipt', __('Invoice receipt'), CatalogList::DocumentSets),
+                        $this->catalogSelect('receipt', __('Receipt'), CatalogList::DocumentSets),
+                        $this->catalogSelect('credit_note', __('Credit note'), CatalogList::DocumentSets),
                     ]),
                 Section::make(__('Payment settings'))
                     ->schema([
-                        $this->mapRepeater('payment_methods', __('Payment methods'), 'paymentMethods', [
+                        $this->mapRepeater('payment_methods', __('Payment methods'), CatalogList::PaymentMethods, [
                             TextInput::make('key')->label(__('Payment method key'))->required()->maxLength(50),
-                            $this->catalogSelect('payment_method_id', __('Moloni payment method'), 'paymentMethods')->required(),
+                            $this->catalogSelect('payment_method_id', __('Moloni payment method'), CatalogList::PaymentMethods)->required(),
                         ]),
-                        $this->mapRepeater('maturity_dates', __('Maturity dates'), 'maturityDates', [
+                        $this->mapRepeater('maturity_dates', __('Maturity dates'), CatalogList::MaturityDates, [
                             TextInput::make('days')->label(__('Days to pay'))->integer()->minValue(0)->required(),
-                            $this->catalogSelect('maturity_date_id', __('Moloni maturity date'), 'maturityDates')->required(),
+                            $this->catalogSelect('maturity_date_id', __('Moloni maturity date'), CatalogList::MaturityDates)->required(),
                         ]),
                     ]),
                 Section::make(__('Products and taxes'))
                     ->columns(2)
                     ->schema([
-                        $this->catalogSelect('default_category_id', __('Default product category'), 'productCategories'),
-                        $this->catalogSelect('default_unit_id', __('Default measurement unit'), 'measurementUnits'),
+                        $this->catalogSelect('default_category_id', __('Default product category'), CatalogList::ProductCategories),
+                        $this->catalogSelect('default_unit_id', __('Default measurement unit'), CatalogList::MeasurementUnits),
                         TextInput::make('default_product_id')
                             ->label(__('Default Moloni product id'))
                             ->integer()
                             ->minValue(1),
-                        $this->mapRepeater('tax_overrides', __('Taxes by VAT rate'), 'taxes', [
+                        $this->mapRepeater('tax_overrides', __('Taxes by VAT rate'), CatalogList::Taxes, [
                             TextInput::make('percentage')->label(__('VAT rate (%)'))->numeric()->minValue(0)->required(),
-                            $this->catalogSelect('tax_id', __('Moloni tax'), 'taxes')->required(),
+                            $this->catalogSelect('tax_id', __('Moloni tax'), CatalogList::Taxes)->required(),
                         ])->columnSpanFull(),
                     ]),
                 Section::make(__('VAT exemptions'))
                     ->statePath('exemption_reasons')
                     ->columns(3)
                     ->schema([
-                        $this->catalogSelect('eu_business', __('Exemption for an EU business'), 'taxExemptions'),
-                        $this->catalogSelect('non_eu_business', __('Exemption for a non-EU business'), 'taxExemptions'),
-                        $this->catalogSelect('non_eu_consumer', __('Exemption for a non-EU consumer'), 'taxExemptions'),
+                        $this->catalogSelect('eu_business', __('Exemption for an EU business'), CatalogList::TaxExemptions),
+                        $this->catalogSelect('non_eu_business', __('Exemption for a non-EU business'), CatalogList::TaxExemptions),
+                        $this->catalogSelect('non_eu_consumer', __('Exemption for a non-EU consumer'), CatalogList::TaxExemptions),
                     ]),
                 Section::make(__('VIES validation'))
                     ->schema([
@@ -210,7 +206,10 @@ class ManageMoloniSettings extends Page
 
         if (! $this->hasCompany()) {
             // Their selects could not be shown, so the form holds nothing for them.
-            $values = array_diff_key($values, array_flip(self::COMPANY_SETTINGS));
+            $values = array_diff_key($values, array_flip([
+                ...self::COMPANY_SETTINGS,
+                ...(app(Platform::class)->listNeedsCompany(CatalogList::TaxExemptions) ? ['exemption_reasons'] : []),
+            ]));
         }
 
         app(MoloniSettings::class)->fill($values)->save();
@@ -238,7 +237,7 @@ class ManageMoloniSettings extends Page
                 ->icon(Heroicon::OutlinedArrowPath)
                 ->color('gray')
                 ->action(function (): void {
-                    app(MoloniCatalog::class)->flush();
+                    app(Platform::class)->flushCatalog();
                     $this->lists = [];
                     $this->catalogError = null;
 
@@ -247,7 +246,7 @@ class ManageMoloniSettings extends Page
         ];
     }
 
-    private function catalogSelect(string $name, string $label, string $list): Select
+    private function catalogSelect(string $name, string $label, CatalogList $list): Select
     {
         return Select::make($name)
             ->label($label)
@@ -261,7 +260,7 @@ class ManageMoloniSettings extends Page
     /**
      * @param  array<int, TextInput|Select>  $fields
      */
-    private function mapRepeater(string $name, string $label, string $list, array $fields): Repeater
+    private function mapRepeater(string $name, string $label, CatalogList $list, array $fields): Repeater
     {
         return Repeater::make($name)
             ->label($label)
@@ -280,11 +279,11 @@ class ManageMoloniSettings extends Page
      *
      * @return array<int|string, string>|null Null when the list cannot be read.
      */
-    private function options(string $list): ?array
+    private function options(CatalogList $list): ?array
     {
         $this->readLists();
 
-        return $this->lists[$list] ?? null;
+        return $this->lists[$list->value] ?? null;
     }
 
     private function catalogError(): ?string
@@ -305,32 +304,18 @@ class ManageMoloniSettings extends Page
             return;
         }
 
-        $catalog = app(MoloniCatalog::class);
-        $label = fn (string ...$fields): Closure => fn (array $row): string => implode(' — ', array_filter(
-            array_map(fn (string $field) => is_scalar($row[$field] ?? null) ? (string) $row[$field] : '', $fields),
-            fn (string $part) => $part !== '',
-        ));
-        $readers = [
-            'companies' => [$catalog->companies(...), 'company_id', $label('name')],
-            'documentSets' => [$catalog->documentSets(...), 'document_set_id', $label('name')],
-            'paymentMethods' => [$catalog->paymentMethods(...), 'payment_method_id', $label('name')],
-            'maturityDates' => [$catalog->maturityDates(...), 'maturity_date_id', $label('name')],
-            'taxes' => [$catalog->taxes(...), 'tax_id', fn (array $row): string => $label('name', 'fiscal_zone')($row).(is_numeric($row['value'] ?? null) ? " ({$row['value']}%)" : '')],
-            'taxExemptions' => [$catalog->taxExemptions(...), null, $label('code', 'name')],
-            'measurementUnits' => [$catalog->measurementUnits(...), 'unit_id', $label('name')],
-            'productCategories' => [$catalog->productCategories(...), 'category_id', $label('name')],
-        ];
+        $platform = app(Platform::class);
         $hasCompany = $this->hasCompany();
 
-        foreach ($readers as $list => [$read, $key, $toLabel]) {
-            if (! $hasCompany && in_array($list, self::COMPANY_LISTS, true)) {
-                $this->lists[$list] = null;
+        foreach (CatalogList::cases() as $list) {
+            if (! $hasCompany && $platform->listNeedsCompany($list)) {
+                $this->lists[$list->value] = null;
 
                 continue;
             }
 
             try {
-                $this->lists[$list] = self::toOptions($read(), $key, $toLabel);
+                $this->lists[$list->value] = $platform->catalogOptions($list);
             } catch (MoloniException $e) {
                 $this->catalogError = $e->getMessage();
                 $this->lists = [];
@@ -338,32 +323,6 @@ class ManageMoloniSettings extends Page
                 return;
             }
         }
-    }
-
-    /**
-     * Rows keyed by their id, or exemptions by the code invoice lines carry (see
-     * MoloniCatalog::hasExemption()).
-     *
-     * @param  Collection<int, array<string, mixed>>  $rows
-     * @param  Closure(array<string, mixed>): string  $toLabel
-     * @return array<int|string, string>
-     */
-    private static function toOptions(Collection $rows, ?string $key, Closure $toLabel): array
-    {
-        $options = [];
-
-        foreach ($rows as $row) {
-            $atCode = $row['at_code'] ?? null;
-            $value = $key !== null ? ($row[$key] ?? null) : (is_string($atCode) && $atCode !== '' ? $atCode : ($row['code'] ?? null));
-
-            if (is_numeric($value)) {
-                $options[(int) $value] = $toLabel($row);
-            } elseif (is_string($value) && $value !== '') {
-                $options[$value] = $toLabel($row);
-            }
-        }
-
-        return $options;
     }
 
     /**

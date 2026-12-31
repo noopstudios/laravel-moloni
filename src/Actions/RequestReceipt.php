@@ -7,6 +7,7 @@ use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Support\Str;
 use InvalidArgumentException;
+use Noop\Moloni\Contracts\Platform;
 use Noop\Moloni\Data\PaymentData;
 use Noop\Moloni\Enums\DocumentStatus;
 use Noop\Moloni\Enums\DocumentType;
@@ -110,9 +111,10 @@ class RequestReceipt
                     'type' => DocumentType::Receipt,
                     'operation_key' => $operationKey,
                     'status' => DocumentStatus::Pending,
+                    'platform' => app(Platform::class)->key(),
                     'company_id' => $companyId,
                     'document_set_id' => $documentSetId,
-                    // Local only: Moloni receipts take no our_reference.
+                    // Moloni ON receives it; classic receipts take no our_reference.
                     'reference' => '#RC-'.Str::upper(substr(hash('sha256', $operationKey), 0, 12)),
                     'currency' => self::CURRENCY,
                     'expected_total_cents' => $payment->amountCents,
@@ -316,6 +318,7 @@ class RequestReceipt
         foreach ($invoices as $invoice) {
             $label = self::label($invoice);
             AdoptDocument::assertNotKnown($invoice);
+            $invoice->assertOnPlatform();
 
             if ($invoice->type !== DocumentType::Invoice || $invoice->status !== DocumentStatus::Issued || $invoice->document_id === null) {
                 throw new InvalidArgumentException(Message::get('Only issued invoices can be settled by a receipt, and :invoice is not one.', ['invoice' => $label]));

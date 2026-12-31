@@ -2,15 +2,15 @@
 
 namespace Noop\Moloni\Actions;
 
-use Brick\Math\BigDecimal;
 use Carbon\CarbonImmutable;
 use Illuminate\Database\Eloquent\Collection;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\UniqueConstraintViolationException;
 use InvalidArgumentException;
-use Noop\Moloni\Data\CustomerData;
+use Noop\Moloni\Classic\ClassicPlatform;
+use Noop\Moloni\Contracts\Platform;
+use Noop\Moloni\Data\CreditedLines;
 use Noop\Moloni\Data\InvoiceData;
-use Noop\Moloni\Data\InvoiceLine;
 use Noop\Moloni\Data\KnownDocument;
 use Noop\Moloni\Enums\DocumentStatus;
 use Noop\Moloni\Enums\DocumentType;
@@ -20,11 +20,9 @@ use Noop\Moloni\Jobs\IssueDocument;
 use Noop\Moloni\Models\InvoiceDocument;
 use Noop\Moloni\Models\InvoiceDocumentLink;
 use Noop\Moloni\Moloni;
-use Noop\Moloni\MoloniClient;
 use Noop\Moloni\Settings\MoloniSettings;
 use Noop\Moloni\Support\Message;
 use Noop\Moloni\Support\Vat;
-use Throwable;
 
 /**
  * Records a document that already exists in Moloni (issued before the package, or whose row was
@@ -33,7 +31,7 @@ use Throwable;
  * DocumentIssued never fires: hosts react to it (e.g. by emailing the document), and an adopted
  * document was issued, and sent, long ago.
  *
- * One row per (company_id, document_id): adopting again returns it, when it is the same type for
+ * One row per (platform, company_id, document_id): adopting again returns it, when it is the same type for
  * the same invoiceable, issued or superseded (and, for a known document, of the same total). The
  * row is inserted in a savepoint, so adopting inside a host transaction survives a concurrent
  * adoption of the same document (on PostgreSQL a failed insert would otherwise abort the host
@@ -52,13 +50,8 @@ class AdoptDocument
     /** payload.adopted.source of a document recorded from what the application knew. */
     public const SOURCE_KNOWN = 'known';
 
-    /** Document amounts a rebuilt request cannot carry: any of them non-zero leaves it unrebuilt. */
-    private const DOCUMENT_ADJUSTMENTS = ['financial_discount', 'financial_discount_value', 'comercial_discount_value', 'deduction_value'];
-
     /** Tries of a transaction the package owns, when it deadlocks. */
     private const DEADLOCK_ATTEMPTS = 3;
-
-    public function __construct(private readonly MoloniClient $client) {}
 
     /**
      * Refuses (Validation) to act on a document adopted with Moloni::adoptKnown(): the package never
@@ -83,80 +76,62 @@ class AdoptDocument
     }
 
     /**
-     * Adopts a document of the configured company, read with documents/getOne (and, for a credit
-     * note, its origin too, to match the credited lines).
+     * Adopts a document of the configured company, as the platform shows it (for a credit note,
+     * with the lines it credits on its origin).
      */
     public function fromMoloni(DocumentType $type, int $documentId, ?Model $invoiceable): InvoiceDocument
     {
         $owner = $this->owner($type, $documentId, $invoiceable);
         $companyId = app(MoloniSettings::class)->companyIdOrNull()
             ?? throw new MoloniException(Message::get('No Moloni company is configured.'), FailureType::Validation);
+        $platform = app(Platform::class)->key();
 
         // A plain read: a repeated call needs nothing from Moloni. A concurrent first call is
         // caught by the unique key when inserting.
-        $existing = InvoiceDocument::query()->where('company_id', $companyId)->where('document_id', $documentId)->first();
+        $existing = InvoiceDocument::query()->where('platform', $platform)->where('company_id', $companyId)->where('document_id', $documentId)->first();
 
         if ($existing !== null) {
             return $this->same($existing, $type, $owner);
         }
 
         // Moloni is read before any transaction or lock.
-        $row = $this->client->document($documentId);
-        $this->assertRow($row, $type, $documentId, $companyId);
-        $amounts = $this->associations($row, $type, $documentId);
-        $originProducts = $type === DocumentType::CreditNote ? ($this->client->document((int) array_key_first($amounts))['products'] ?? null) : null;
+        $remote = app(Platform::class)->adoptable($type, $documentId, $companyId);
+        $invoice = $remote->invoice;
+        $dueAt = $type === DocumentType::Invoice ? $remote->dueAt : null;
+        $payload = $invoice instanceof InvoiceData ? ['invoice' => $invoice->toArray()] : [];
 
-        $issuedAt = self::date($row['date'] ?? null) ?? throw self::unreadable($documentId, 'date');
-        $reference = is_string($row['our_reference'] ?? null) && trim($row['our_reference']) !== ''
-            ? $row['our_reference']
-            // Receipts never have one.
-            : MoloniClient::documentNumber($row) ?? throw self::unreadable($documentId, 'number');
-        $vat = is_scalar($row['entity_vat'] ?? null) ? (string) $row['entity_vat'] : null;
-        $payload = [];
-        $invoice = null;
-        $creditable = false;
-
-        if (in_array($type, [DocumentType::Invoice, DocumentType::InvoiceReceipt], true)) {
-            $invoice = $this->invoiceOf($row);
-            $payload = is_string($invoice) ? [] : ['invoice' => $invoice->toArray()];
-            $creditable = ! is_string($invoice);
-        }
-
-        $dueAt = $type === DocumentType::Invoice ? self::date($row['expiration_date'] ?? null) : null;
-
-        if ($dueAt !== null && $dueAt->greaterThanOrEqualTo($issuedAt)) {
+        if ($dueAt !== null && $dueAt->greaterThanOrEqualTo($remote->issuedAt)) {
             // What a reissue keeps when it is not given a term.
-            $payload['due_in_days'] = (int) $issuedAt->diffInDays($dueAt);
+            $payload['due_in_days'] = (int) $remote->issuedAt->diffInDays($dueAt);
         }
 
         $payload['adopted'] = [
             'source' => self::SOURCE_MOLONI,
-            'creditable' => $creditable,
+            'creditable' => $invoice instanceof InvoiceData,
             ...(is_string($invoice) ? ['reason' => $invoice] : []),
             // Snapshots, for the host's import report (see InvoiceDocument::adoptionGapCents()).
-            'reconciled_cents' => MoloniClient::cents($row['reconciled_value'] ?? null),
-            'reverse_document_ids' => self::reverseIds($row),
+            'reconciled_cents' => $remote->reconciledCents,
+            'reverse_document_ids' => $remote->dependantIds,
         ];
 
         $attributes = [
             'type' => $type,
+            'platform' => $platform,
             'company_id' => $companyId,
-            'document_set_id' => is_numeric($row['document_set_id'] ?? null) ? (int) $row['document_set_id'] : null,
-            'reference' => $reference,
-            'expected_total_cents' => MoloniClient::cents($row['net_value'] ?? null) ?? throw self::unreadable($documentId, 'net_value'),
-            'customer_id' => is_numeric($row['customer_id'] ?? null) ? (int) $row['customer_id'] : null,
-            'customer_number' => is_scalar($row['entity_number'] ?? null) && (string) $row['entity_number'] !== '' ? (string) $row['entity_number'] : null,
-            'customer_vat' => Vat::isFinalConsumer($vat) ? null : $vat,
+            'document_set_id' => $remote->documentSetId,
+            'reference' => $remote->reference,
+            'expected_total_cents' => $remote->totalCents,
+            'customer_id' => $remote->customerId,
+            'customer_number' => $remote->customerNumber,
+            'customer_vat' => Vat::isFinalConsumer($remote->customerVat) ? null : $remote->customerVat,
             'document_id' => $documentId,
-            'document_number' => MoloniClient::documentNumber($row),
-            'issued_at' => $issuedAt,
+            'document_number' => $remote->number,
+            'issued_at' => $remote->issuedAt,
             'due_at' => $dueAt,
             'payload' => $payload,
         ];
 
-        $credited = $row['products'] ?? null;
-
-        return $this->record($attributes, $this->localTargets($companyId, $amounts, $reference), $owner, self::SOURCE_MOLONI, is_array($credited) ? $credited : [], $originProducts);
+        return $this->record($attributes, $this->localTargets($platform, $companyId, $remote->settles, $remote->reference), $owner, self::SOURCE_MOLONI, $remote->credited);
     }
 
     /**
@@ -166,7 +141,8 @@ class AdoptDocument
     public function fromKnown(KnownDocument $known, ?Model $invoiceable): InvoiceDocument
     {
         $owner = $this->owner($known->type, $known->documentId, $invoiceable);
-        $existing = InvoiceDocument::query()->where('company_id', $known->companyId)->where('document_id', $known->documentId)->first();
+        $platform = app(Platform::class)->key();
+        $existing = InvoiceDocument::query()->where('platform', $platform)->where('company_id', $known->companyId)->where('document_id', $known->documentId)->first();
 
         if ($existing !== null) {
             return $this->same($existing, $known->type, $owner, $known->totalCents);
@@ -187,6 +163,7 @@ class AdoptDocument
 
         return $this->record([
             'type' => $known->type,
+            'platform' => $platform,
             'company_id' => $known->companyId,
             'reference' => $known->reference,
             'expected_total_cents' => $known->totalCents,
@@ -195,7 +172,15 @@ class AdoptDocument
             'document_number' => $known->documentNumber,
             'issued_at' => $issuedAt,
             'payload' => ['adopted' => ['source' => self::SOURCE_KNOWN, 'creditable' => false]],
-        ], $targets, $owner, self::SOURCE_KNOWN, null, null);
+        ], $targets, $owner, self::SOURCE_KNOWN, null);
+    }
+
+    /**
+     * Classic keys carry no platform: rows adopted before there was one hold them.
+     */
+    private static function operationKey(string $platform, int $companyId, int $documentId): string
+    {
+        return ($platform === ClassicPlatform::KEY ? 'adopt' : "adopt:{$platform}").":{$companyId}:{$documentId}";
     }
 
     /**
@@ -255,83 +240,18 @@ class AdoptDocument
     }
 
     /**
-     * Checks the document Moloni returned: of the requested type, closed (drafts and cancelled
-     * documents are refused) and in the configured company.
-     *
-     * @param  array<string, mixed>  $row
-     */
-    private function assertRow(array $row, DocumentType $type, int $documentId, int $companyId): void
-    {
-        // Moloni's document_type_id of each type (sandbox).
-        $typeId = match ($type) {
-            DocumentType::Invoice => 1,
-            DocumentType::InvoiceReceipt => 27,
-            DocumentType::Receipt => 2,
-            DocumentType::CreditNote => MoloniClient::CREDIT_NOTE_TYPE_ID,
-            DocumentType::Proforma => null,
-        };
-
-        if (! is_numeric($row['document_type_id'] ?? null) || (int) $row['document_type_id'] !== $typeId) {
-            throw new MoloniException(Message::get('The Moloni document :id is not of the type :type.', ['id' => $documentId, 'type' => $type->getLabel()]), FailureType::Validation);
-        }
-
-        if (! is_numeric($row['status'] ?? null) || (int) $row['status'] !== 1) {
-            throw new MoloniException(Message::get('The Moloni document :id is a draft or cancelled, so it cannot be adopted.', ['id' => $documentId]), FailureType::Validation);
-        }
-
-        if (is_numeric($row['company_id'] ?? null) && (int) $row['company_id'] !== $companyId) {
-            throw new MoloniException(Message::get('The Moloni document :id belongs to another Moloni company.', ['id' => $documentId]), FailureType::Validation);
-        }
-    }
-
-    /**
-     * What a receipt settles or a credit note credits, by Moloni id: a receipt at least one
-     * document, a credit note exactly one.
-     *
-     * @param  array<string, mixed>  $row
-     * @return array<int, int> Moloni id => cents.
-     */
-    private function associations(array $row, DocumentType $type, int $documentId): array
-    {
-        if (! in_array($type, [DocumentType::Receipt, DocumentType::CreditNote], true)) {
-            return [];
-        }
-
-        $entries = $row['associated_documents'] ?? null;
-
-        if (! is_array($entries) || $entries === [] || ($type === DocumentType::CreditNote && count($entries) !== 1)) {
-            throw new MoloniException(Message::get('The Moloni document :id cannot be adopted: a receipt must settle at least one document and a credit note credit exactly one.', ['id' => $documentId]), FailureType::Validation);
-        }
-
-        $amounts = [];
-
-        foreach ($entries as $entry) {
-            $associatedId = is_array($entry) ? ($entry['associated_id'] ?? null) : null;
-            $cents = is_array($entry) ? MoloniClient::cents($entry['value'] ?? null) : null;
-
-            if (! is_numeric($associatedId) || $cents === null || $cents < 0) {
-                throw self::unreadable($documentId, 'associated_documents');
-            }
-
-            $amounts[(int) $associatedId] = ($amounts[(int) $associatedId] ?? 0) + $cents;
-        }
-
-        return $amounts;
-    }
-
-    /**
      * The package's rows of the Moloni documents a receipt or credit note acts on.
      *
      * @param  array<int, int>  $amounts  Moloni id => cents.
      * @return array<int, int> Row id => cents.
      */
-    private function localTargets(int $companyId, array $amounts, string $reference): array
+    private function localTargets(string $platform, int $companyId, array $amounts, string $reference): array
     {
         if ($amounts === []) {
             return [];
         }
 
-        $local = InvoiceDocument::query()->where('company_id', $companyId)->whereIn('document_id', array_keys($amounts))->pluck('id', 'document_id');
+        $local = InvoiceDocument::query()->where('platform', $platform)->where('company_id', $companyId)->whereIn('document_id', array_keys($amounts))->pluck('id', 'document_id');
         $targets = [];
 
         foreach ($amounts as $moloniId => $cents) {
@@ -354,12 +274,14 @@ class AdoptDocument
      * @param  array<string, mixed>  $attributes
      * @param  array<int, int>  $targets  Row id => cents.
      * @param  array{0: string, 1: string}|null  $owner
-     * @param  array<array-key, mixed>|null  $credited  A credit note's lines from Moloni; null when unknown.
+     * @param  CreditedLines|null  $credited  What a credit note credits; null when unknown.
      */
-    private function record(array $attributes, array $targets, ?array $owner, string $source, ?array $credited, mixed $originProducts): InvoiceDocument
+    private function record(array $attributes, array $targets, ?array $owner, string $source, ?CreditedLines $credited): InvoiceDocument
     {
         /** @var DocumentType $type */
         $type = $attributes['type'];
+        /** @var string $platform */
+        $platform = $attributes['platform'];
         /** @var int $companyId */
         $companyId = $attributes['company_id'];
         /** @var int $documentId */
@@ -369,14 +291,14 @@ class AdoptDocument
         $totalCents = $source === self::SOURCE_KNOWN ? (int) $attributes['expected_total_cents'] : null;
         $connection = (new InvoiceDocument)->getConnection();
 
-        return $connection->transaction(function () use ($connection, $attributes, $targets, $owner, $source, $credited, $originProducts, $type, $companyId, $documentId, $reference, $totalCents) {
+        return $connection->transaction(function () use ($connection, $attributes, $targets, $owner, $source, $credited, $type, $platform, $companyId, $documentId, $reference, $totalCents) {
             $locked = $this->lockTargets($type, $targets, $companyId, $source, $reference);
 
             if ($locked->isNotEmpty()) {
                 // Adopted by another transaction while this one waited for the documents it acts
                 // on, whose allocations it already counts: a locking read sees it even under a
                 // host transaction's older snapshot.
-                $existing = InvoiceDocument::query()->where('company_id', $companyId)->where('document_id', $documentId)->lockForUpdate()->first();
+                $existing = InvoiceDocument::query()->where('platform', $platform)->where('company_id', $companyId)->where('document_id', $documentId)->lockForUpdate()->first();
 
                 if ($existing !== null) {
                     return $this->same($existing, $type, $owner, $totalCents);
@@ -384,6 +306,7 @@ class AdoptDocument
             }
 
             $unconfirmed = InvoiceDocument::query()
+                ->where('platform', $platform)
                 ->where('company_id', $companyId)
                 ->where('type', $type)
                 ->where('reference', $reference)
@@ -415,7 +338,7 @@ class AdoptDocument
             if ($type === DocumentType::CreditNote) {
                 $origin = $locked->firstOrFail();
                 $owner = $this->originOwner($origin, $owner);
-                $lines = $credited === null ? null : $this->creditLines($credited, $originProducts, $origin);
+                $lines = $this->creditLines($credited, $origin);
                 // As RequestCreditNote::creditOf() reads it; an unmapped one stops further credit notes on its origin.
                 $payload['credit'] = [
                     'origin_document_id' => $origin->id,
@@ -428,10 +351,10 @@ class AdoptDocument
             }
 
             try {
-                return $connection->transaction(function () use ($attributes, $payload, $owner, $targets, $companyId, $documentId) {
+                return $connection->transaction(function () use ($attributes, $payload, $owner, $targets, $platform, $companyId, $documentId) {
                     $document = new InvoiceDocument([
                         ...$attributes,
-                        'operation_key' => "adopt:{$companyId}:{$documentId}",
+                        'operation_key' => self::operationKey($platform, $companyId, $documentId),
                         'status' => DocumentStatus::Issued,
                         'currency' => 'EUR',
                         // Honest: it exists in Moloni.
@@ -455,7 +378,7 @@ class AdoptDocument
             } catch (UniqueConstraintViolationException) {
                 // Adopted concurrently (a locking read sees it under a host transaction's older
                 // snapshot), or the invoiceable's live slot is taken by another document.
-                $existing = InvoiceDocument::query()->where('company_id', $companyId)->where('document_id', $documentId)->lockForUpdate()->first();
+                $existing = InvoiceDocument::query()->where('platform', $platform)->where('company_id', $companyId)->where('document_id', $documentId)->lockForUpdate()->first();
 
                 if ($existing === null) {
                     throw new MoloniException(Message::get('Another live document already exists for :reference.', ['reference' => $reference]), FailureType::Validation);
@@ -511,6 +434,7 @@ class AdoptDocument
                 ]), FailureType::Validation);
             }
 
+            $document->assertOnPlatform();
             // Not while it is being cancelled (Moloni::cancel() holds its lock).
             IssueDocument::assertNotBeingCancelled($document);
         }
@@ -590,223 +514,25 @@ class AdoptDocument
     }
 
     /**
-     * The credited lines as positions among the origin's recorded lines: each credit note line's
-     * related_id is the origin line's document_product_id. The origin's recorded lines must be the
-     * lines Moloni stored, in the same order (the package sends them in order and Moloni keeps it);
-     * null when anything does not match.
+     * The credited lines, when the origin's recorded lines are the lines Moloni stored, in the same
+     * order (the package sends them in order and Moloni keeps it); null when anything does not match.
      *
-     * @param  array<array-key, mixed>  $credited
      * @return list<array{index: int, quantity: float}>|null
      */
-    private function creditLines(array $credited, mixed $originProducts, InvoiceDocument $origin): ?array
+    private function creditLines(?CreditedLines $credited, InvoiceDocument $origin): ?array
     {
         $recorded = $origin->payload['invoice']['lines'] ?? null;
 
-        if ($credited === [] || ! is_array($originProducts) || ! is_array($recorded) || count($recorded) !== count($originProducts)) {
+        if ($credited === null || ! is_array($recorded) || count($recorded) !== count($credited->originNames)) {
             return null;
         }
 
-        $recorded = array_values($recorded);
-        $positions = [];
-
-        foreach (array_values($originProducts) as $index => $product) {
-            if (! is_array($product) || ! is_numeric($product['document_product_id'] ?? null)
-                || ! is_array($recorded[$index]) || ($recorded[$index]['name'] ?? null) !== ($product['name'] ?? null)) {
+        foreach (array_values($recorded) as $index => $line) {
+            if (! is_array($line) || ($line['name'] ?? null) !== $credited->originNames[$index]) {
                 return null;
             }
-
-            $positions[(int) $product['document_product_id']] = $index;
         }
 
-        $lines = [];
-
-        foreach ($credited as $product) {
-            $relatedId = is_array($product) ? ($product['related_id'] ?? null) : null;
-            $quantity = is_array($product) ? ($product['qty'] ?? null) : null;
-
-            if (! is_numeric($relatedId) || ! isset($positions[(int) $relatedId]) || ! is_numeric($quantity) || (float) $quantity <= 0) {
-                return null;
-            }
-
-            $lines[] = ['index' => $positions[(int) $relatedId], 'quantity' => (float) $quantity];
-        }
-
-        return $lines;
-    }
-
-    /**
-     * The request an invoice or invoice-receipt would have been issued from, rebuilt from what
-     * Moloni stored, or why it cannot be: only what the package itself issues is representable (in
-     * euros, without discounts or deductions, each line with one non-cumulative tax, or none with an
-     * exemption), and the rebuilt total must be Moloni's. Lines keep Moloni's order, names, prices
-     * and quantities as stored, so a credit note's line check later matches them.
-     *
-     * @param  array<string, mixed>  $row
-     */
-    private function invoiceOf(array $row): InvoiceData|string
-    {
-        if (is_numeric($row['exchange_currency_id'] ?? null) && (int) $row['exchange_currency_id'] > 0) {
-            return 'issued with a currency exchange';
-        }
-
-        foreach (self::DOCUMENT_ADJUSTMENTS as $field) {
-            if (! self::isZero($row[$field] ?? null)) {
-                return "has a {$field}";
-            }
-        }
-
-        $products = $row['products'] ?? null;
-
-        if (! is_array($products) || $products === []) {
-            return 'has no readable lines';
-        }
-
-        $lines = [];
-
-        foreach (array_values($products) as $index => $product) {
-            $line = is_array($product) ? $this->lineOf($product) : 'unreadable';
-
-            if (is_string($line)) {
-                return "line {$index}: {$line}";
-            }
-
-            $lines[] = $line;
-        }
-
-        $invoice = new InvoiceData($this->customerOf($row), $lines);
-
-        if ($invoice->totalCents() !== MoloniClient::cents($row['net_value'] ?? null)) {
-            return 'its lines do not add up to its total';
-        }
-
-        return $invoice;
-    }
-
-    /**
-     * @param  array<array-key, mixed>  $product  A line of documents/getOne's products.
-     */
-    private function lineOf(array $product): InvoiceLine|string
-    {
-        if (! self::isZero($product['discount'] ?? null)) {
-            return 'has a discount';
-        }
-
-        $taxes = $product['taxes'] ?? [];
-        $exemption = is_string($product['exemption_reason'] ?? null) && trim($product['exemption_reason']) !== '' ? $product['exemption_reason'] : null;
-
-        if (! is_array($taxes)) {
-            return 'unreadable taxes';
-        }
-
-        $taxes = array_values($taxes);
-
-        if ($taxes === []) {
-            if ($exemption === null) {
-                return 'no tax and no exemption';
-            }
-
-            $rate = 0.0;
-        } elseif (count($taxes) === 1 && is_array($taxes[0]) && is_numeric($taxes[0]['value'] ?? null) && self::isZero($taxes[0]['cumulative'] ?? null)) {
-            // A line tax's value is its rate (sandbox).
-            $rate = (float) $taxes[0]['value'];
-        } else {
-            return 'more than one tax, or a cumulative one';
-        }
-
-        if (! is_string($product['name'] ?? null) || ! is_numeric($product['qty'] ?? null) || ! is_numeric($product['price'] ?? null) || ! is_numeric($product['product_id'] ?? null)) {
-            return 'unreadable';
-        }
-
-        try {
-            return new InvoiceLine(
-                $product['name'],
-                (float) $product['qty'],
-                (string) self::decimal($product['price'])->strippedOfTrailingZeros(),
-                $rate,
-                InvoiceLine::isZeroRate($rate) ? $exemption : null,
-                productId: (int) $product['product_id'],
-                summary: is_string($product['summary'] ?? null) ? $product['summary'] : '',
-            );
-        } catch (InvalidArgumentException) {
-            return 'not a line the package can issue';
-        }
-    }
-
-    /**
-     * The customer as Moloni printed it on the document.
-     *
-     * @param  array<string, mixed>  $row
-     */
-    private function customerOf(array $row): CustomerData
-    {
-        $text = fn (string $field): ?string => is_scalar($row[$field] ?? null) && trim((string) $row[$field]) !== '' ? (string) $row[$field] : null;
-
-        return new CustomerData(
-            key: $text('entity_number') ?? (string) ($text('customer_id') ?? ''),
-            vat: $text('entity_vat'),
-            name: $text('entity_name'),
-            email: null,
-            address: $text('entity_address'),
-            postalCode: $text('entity_zip_code'),
-            city: $text('entity_city'),
-        );
-    }
-
-    /**
-     * The ids of the documents acting on this one in Moloni (receipts, credit notes, conversions).
-     * One shown as not closed (a draft, or cancelled) is left out: it can never be adopted, and it
-     * would stop credit notes on this one for good. One whose status cannot be read is kept.
-     *
-     * @param  array<string, mixed>  $row
-     * @return list<int>
-     */
-    private static function reverseIds(array $row): array
-    {
-        $entries = $row['reverse_associated_documents'] ?? null;
-
-        if (! is_array($entries)) {
-            return [];
-        }
-
-        return array_values(array_map(fn (mixed $entry) => (int) $entry['document_id'], array_filter(
-            $entries,
-            fn (mixed $entry) => is_array($entry) && is_numeric($entry['document_id'] ?? null)
-                && ! (is_numeric($entry['reverse_associated_document']['status'] ?? null) && (int) $entry['reverse_associated_document']['status'] !== 1),
-        )));
-    }
-
-    /**
-     * A Moloni date ("2026-11-12T00:00:00+0000") as that day in Portugal's calendar: only the date
-     * part is read, never converted between timezones.
-     */
-    private static function date(mixed $value): ?CarbonImmutable
-    {
-        if (! is_string($value) || preg_match('/^\d{4}-\d{2}-\d{2}/', $value) !== 1) {
-            return null;
-        }
-
-        try {
-            return CarbonImmutable::createFromFormat('!Y-m-d', substr($value, 0, 10), Moloni::TIMEZONE) ?: null;
-        } catch (Throwable) {
-            return null;
-        }
-    }
-
-    /**
-     * Absent counts as zero; anything else not numeric does not.
-     */
-    private static function isZero(mixed $value): bool
-    {
-        return $value === null || (is_numeric($value) && self::decimal($value)->isZero());
-    }
-
-    private static function decimal(int|float|string $value): BigDecimal
-    {
-        return BigDecimal::of(is_float($value) ? var_export($value, true) : (string) $value);
-    }
-
-    private static function unreadable(int $documentId, string $field): MoloniException
-    {
-        return new MoloniException(Message::get('Moloni returned the document :id without a readable :field.', ['id' => $documentId, 'field' => $field]), FailureType::Validation);
+        return $credited->lines;
     }
 }

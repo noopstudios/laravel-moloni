@@ -25,6 +25,7 @@ class InvoiceDocumentFactory extends Factory
     {
         return [
             'type' => DocumentType::Invoice,
+            'platform' => config('moloni.platform'),
             'operation_key' => 'test:'.Str::uuid(),
             'status' => DocumentStatus::Pending,
             'reference' => 'REF-'.Str::upper(Str::random(8)),

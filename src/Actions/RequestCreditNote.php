@@ -6,6 +6,7 @@ use Brick\Math\BigDecimal;
 use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Support\Str;
 use InvalidArgumentException;
+use Noop\Moloni\Contracts\Platform;
 use Noop\Moloni\Data\CreditLine;
 use Noop\Moloni\Data\InvoiceData;
 use Noop\Moloni\Data\InvoiceLine;
@@ -117,14 +118,17 @@ class RequestCreditNote
                 $invoice = $this->creditedInvoice($frozen, $credited, $reason);
                 $total = $invoice->totalCents();
                 $applied = min($total, $this->openBalance($current));
+                $reference = $current->reference.'/NC'.($this->creditNotesSharingReference($current) + 1);
+                app(Platform::class)->assertRequestable($reference, $invoice);
 
                 $credit = new InvoiceDocument([
                     'type' => DocumentType::CreditNote,
                     'operation_key' => $operationKey,
                     'status' => DocumentStatus::Pending,
+                    'platform' => $current->platform,
                     'company_id' => $companyId,
                     'document_set_id' => $documentSetId,
-                    'reference' => $current->reference.'/NC'.($this->creditNotesSharingReference($current) + 1),
+                    'reference' => $reference,
                     'currency' => $current->currency,
                     'expected_total_cents' => $total,
                     'customer_vat' => $current->customer_vat,
@@ -336,6 +340,7 @@ class RequestCreditNote
 
         if ($current !== null) {
             AdoptDocument::assertNotKnown($current);
+            $current->assertOnPlatform();
         }
 
         // A superseded document with a Moloni id is still valid there (a reissue cancels nothing).
@@ -486,7 +491,9 @@ class RequestCreditNote
      * status: a reissue or a conversion carries the same reference, and two credit notes with
      * the same reference could be taken for each other when reconciling. Read with FOR UPDATE
      * through joins (see remaining()), from the documents' (company_id, reference) index so only
-     * theirs are locked, and counted here: PostgreSQL refuses FOR UPDATE on an aggregate.
+     * theirs are locked, and counted here: PostgreSQL refuses FOR UPDATE on an aggregate. The
+     * platform is left out, so the read keeps to that index: counting another platform's credit
+     * notes only skips a number.
      */
     private function creditNotesSharingReference(InvoiceDocument $origin): int
     {
@@ -516,6 +523,7 @@ class RequestCreditNote
     private function hasUnadoptedDependants(InvoiceDocument $origin): bool
     {
         return InvoiceDocument::query()
+            ->where('platform', $origin->platform)
             ->where('company_id', $origin->company_id)
             ->where('reference', $origin->reference)
             ->whereIn('type', [DocumentType::Invoice, DocumentType::InvoiceReceipt])

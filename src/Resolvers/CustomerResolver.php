@@ -2,6 +2,7 @@
 
 namespace Noop\Moloni\Resolvers;
 
+use Carbon\CarbonInterface;
 use Noop\Moloni\Catalog\MoloniCatalog;
 use Noop\Moloni\Data\CustomerData;
 use Noop\Moloni\Data\ResolvedCustomer;
@@ -9,6 +10,7 @@ use Noop\Moloni\Enums\FailureType;
 use Noop\Moloni\Exceptions\MoloniException;
 use Noop\Moloni\Http\MoloniConnector;
 use Noop\Moloni\Settings\MoloniSettings;
+use Noop\Moloni\Support\CustomerNumber;
 use Noop\Moloni\Support\Message;
 use Noop\Moloni\Support\Vat;
 
@@ -21,8 +23,6 @@ class CustomerResolver
 {
     /** Number of Moloni's generic final-consumer customer, which every company has by default. */
     private const GENERIC_NUMBER = '9999';
-
-    private const MAX_NUMBER_LENGTH = 20;
 
     private const UNKNOWN = 'Desconhecido';
 
@@ -38,7 +38,7 @@ class CustomerResolver
     {
         $finalConsumer = Vat::isFinalConsumer($customer->vat);
 
-        if ($finalConsumer && $this->text($customer->name) === null && $this->text($customer->address) === null && $this->text($customer->email) === null) {
+        if (self::isGeneric($customer)) {
             return $this->generic();
         }
 
@@ -58,37 +58,27 @@ class CustomerResolver
         return $this->resolved($row);
     }
 
-    /**
-     * {prefix}{yy}-{key}, with F at the end for a final consumer. Moloni allows 20 characters; a
-     * longer key is refused rather than cut, so two customers never share a number.
-     */
     public function numberFor(CustomerData $customer): string
     {
-        $prefix = config('moloni.prefix');
+        return CustomerNumber::for($customer);
+    }
 
-        if (! is_string($prefix) || trim($prefix) === '') {
-            throw new MoloniException(Message::get('No customer number prefix is configured (moloni.prefix).'), FailureType::Validation);
-        }
+    /**
+     * The number of the customer a document for this one is issued to, when it is a final consumer.
+     *
+     * @param  CarbonInterface|null  $sentAt  See CustomerNumber::for().
+     */
+    public static function finalConsumerNumber(CustomerData $customer, ?CarbonInterface $sentAt = null): string
+    {
+        return self::isGeneric($customer) ? self::GENERIC_NUMBER : CustomerNumber::for($customer, $sentAt);
+    }
 
-        if (trim($customer->key) === '') {
-            throw new MoloniException(Message::get('The customer has no key to build its Moloni number from.'), FailureType::Validation);
-        }
-
-        $head = trim($prefix).($customer->createdAt ?? now())->format('y').'-';
-        $suffix = Vat::isFinalConsumer($customer->vat) ? 'F' : '';
-        $room = self::MAX_NUMBER_LENGTH - mb_strlen($head) - mb_strlen($suffix);
-
-        if ($room < 1) {
-            throw new MoloniException(Message::get('The prefix :prefix leaves no room for the customer key in a Moloni customer number.', ['prefix' => $prefix]), FailureType::Validation);
-        }
-
-        $key = trim($customer->key);
-
-        if (mb_strlen($key) > $room) {
-            throw new MoloniException(Message::get('The customer key :key is too long for a Moloni customer number: with the prefix :prefix it can have at most :room characters.', ['key' => $key, 'prefix' => $prefix, 'room' => $room]), FailureType::Validation);
-        }
-
-        return $head.$key.$suffix;
+    private static function isGeneric(CustomerData $customer): bool
+    {
+        return Vat::isFinalConsumer($customer->vat)
+            && self::text($customer->name) === null
+            && self::text($customer->address) === null
+            && self::text($customer->email) === null;
     }
 
     private function generic(): ResolvedCustomer
@@ -199,12 +189,12 @@ class CustomerResolver
     private function update(array $row, CustomerData $customer): void
     {
         $wanted = [
-            'name' => $this->text($customer->name),
-            'address' => $this->text($customer->address),
-            'city' => $this->text($customer->city),
+            'name' => self::text($customer->name),
+            'address' => self::text($customer->address),
+            'city' => self::text($customer->city),
             'zip_code' => $this->postalCode($customer),
             'country_id' => $this->knownCountryId($customer->country),
-            'email' => $this->text($customer->email),
+            'email' => self::text($customer->email),
         ];
         $changes = [];
 
@@ -254,17 +244,17 @@ class CustomerResolver
             ?? throw new MoloniException(Message::get('No payment method is configured, so the customer :number cannot be created.', ['number' => $number]), FailureType::Validation);
 
         $postalCode = $this->postalCode($customer) ?? ($this->isPortugal($customer) ? self::NO_PORTUGUESE_POSTAL_CODE : null);
-        $email = $this->text($customer->email);
+        $email = self::text($customer->email);
         $country = $customer->country ?? 'PT';
 
         try {
             $result = $this->connector->write('customers/insert', [
                 'vat' => $vat ?? Vat::FINAL_CONSUMER,
                 'number' => $number,
-                'name' => $this->text($customer->name) ?? self::UNKNOWN,
+                'name' => self::text($customer->name) ?? self::UNKNOWN,
                 'language_id' => $this->catalog->languageIdFor($country),
-                'address' => $this->text($customer->address) ?? self::UNKNOWN,
-                'city' => $this->text($customer->city) ?? self::UNKNOWN,
+                'address' => self::text($customer->address) ?? self::UNKNOWN,
+                'city' => self::text($customer->city) ?? self::UNKNOWN,
                 ...($postalCode !== null ? ['zip_code' => $postalCode] : []),
                 'country_id' => $this->catalog->countryId($country),
                 ...($email !== null ? ['email' => $email] : []),
@@ -329,7 +319,7 @@ class CustomerResolver
      */
     private function postalCode(CustomerData $customer): ?string
     {
-        $code = $this->text($customer->postalCode);
+        $code = self::text($customer->postalCode);
 
         if ($code === null || ! $this->isPortugal($customer)) {
             return $code;
@@ -351,7 +341,7 @@ class CustomerResolver
         return new ResolvedCustomer((int) $row['customer_id'], (string) $row['number']);
     }
 
-    private function text(?string $value): ?string
+    private static function text(?string $value): ?string
     {
         $value = trim((string) $value);
 

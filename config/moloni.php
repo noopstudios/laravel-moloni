@@ -6,7 +6,38 @@ return [
 
     /*
     |--------------------------------------------------------------------------
-    | Moloni API credentials
+    | Platform
+    |--------------------------------------------------------------------------
+    |
+    | The Moloni platform this installation issues through: "classic"
+    | (api.moloni.pt) or "on" (Moloni ON, molonion.pt). A document belongs to
+    | the platform it was requested on, and the package never acts on a
+    | document of another one. The Moloni settings hold the ids of this
+    | platform, so choose them again when it changes.
+    |
+    */
+
+    'platform' => env('MOLONI_PLATFORM', 'classic'),
+
+    /*
+    |--------------------------------------------------------------------------
+    | Moloni ON
+    |--------------------------------------------------------------------------
+    |
+    | Only used when the platform is "on". The API key is only ever read from
+    | the environment, as the classic credentials below. The timeout is in
+    | seconds, kept within 1–30, and is the classic one when null.
+    |
+    */
+
+    'on' => [
+        'api_key' => env('MOLONI_ON_API_KEY'),
+        'timeout' => env('MOLONI_ON_TIMEOUT'),
+    ],
+
+    /*
+    |--------------------------------------------------------------------------
+    | Classic Moloni API credentials
     |--------------------------------------------------------------------------
     |
     | Credentials are only ever read from the environment. They are never
@@ -49,7 +80,8 @@ return [
     |        typing its (public) VAT number.
     | "all": any customer found by VAT number or customer number.
     |
-    | Moloni's generic final-consumer customer (9999) is never updated.
+    | Moloni's generic final-consumer customer (9999; on Moloni ON the one the
+    | package creates, CONSUMIDOR-FINAL) is never updated.
     |
     */
 

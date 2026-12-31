@@ -12,7 +12,8 @@ use Noop\Moloni\Models\InvoiceDocument;
 
 /**
  * Opens the document's PDF in a new tab through the plugin's route, which asks Moloni for the
- * link on each click, since Moloni's links expire; the link is never stored or rendered.
+ * link on each click, since Moloni's links expire, or for the PDF itself when the platform has no
+ * links; neither is ever stored.
  */
 class DownloadPdfAction extends Action
 {

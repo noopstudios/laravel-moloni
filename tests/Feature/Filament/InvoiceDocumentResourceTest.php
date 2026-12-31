@@ -35,6 +35,7 @@ use Noop\Moloni\Models\InvoiceDocument;
 use Noop\Moloni\Models\InvoiceDocumentLink;
 use Noop\Moloni\Settings\MoloniSettings;
 use Noop\Moloni\Tests\Fixtures\DocumentActionsComponent;
+use Noop\Moloni\Tests\Fixtures\On\FakeOn;
 use Noop\Moloni\Tests\Fixtures\Order;
 use Noop\Moloni\Tests\Fixtures\User;
 
@@ -475,6 +476,24 @@ it('redirects the PDF route to the link Moloni gives for that document at reques
         ->assertRedirect('https://moloni.example.test/pdf/8002');
 
     expect(json_encode($document->fresh()?->toArray()))->not->toContain('moloni.example.test');
+});
+
+it('serves the bytes of the PDF where the platform gives no link', function () {
+    grantMoloniPermission();
+    useIssueSettings();
+    config(['moloni.platform' => 'on']);
+    FakeOn::answers(['invoiceGetPDF' => true, 'invoiceGetPDFToken' => FakeOn::node(['path' => '/a/b.pdf', 'token' => 'secret-token'])]);
+    Http::fake(['mediaapi.moloni.org/*' => Http::response('%PDF-1.7 x')]);
+    $document = issuedInvoice(['platform' => 'on']);
+
+    $response = get(route('filament.admin.moloni.documents.pdf', ['document' => $document]))
+        ->assertOk()
+        ->assertContent('%PDF-1.7 x')
+        ->assertHeader('Content-Type', 'application/pdf')
+        ->assertHeader('X-Content-Type-Options', 'nosniff');
+
+    expect($response->headers->get('Cache-Control'))->toContain('no-store')
+        ->and((string) $response->headers)->not->toContain('secret-token');
 });
 
 it('forbids the PDF route without the permission', function () {
