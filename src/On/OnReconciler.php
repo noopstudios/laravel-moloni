@@ -9,7 +9,9 @@ use Noop\Moloni\Data\InvoiceData;
 use Noop\Moloni\Data\Reconciliation;
 use Noop\Moloni\Enums\DocumentType;
 use Noop\Moloni\Models\InvoiceDocument;
+use Noop\Moloni\On\Data\Document;
 use Noop\Moloni\On\Data\DocumentHeader;
+use Noop\Moloni\On\Data\DocumentRelation;
 use Noop\Moloni\Support\Message;
 use Noop\Moloni\Support\Vat;
 
@@ -19,8 +21,8 @@ use Noop\Moloni\Support\Vat;
  *
  * Blocking candidates: closed documents of the same type with exactly the row's reference, in its
  * series, not nullified nor recorded on another local row. None: absent. Exactly one, with the
- * row's customer and total (and, for a receipt, exactly its invoices and amounts): found. Anything
- * else: inconclusive.
+ * row's customer and total (and, for a receipt, exactly its invoices and amounts; for a credit
+ * note, exactly its document): found. Anything else: inconclusive.
  */
 class OnReconciler
 {
@@ -46,11 +48,12 @@ class OnReconciler
         }
 
         if (count($candidates) === 1 && $this->isSame($document, $candidates[0])) {
-            $applied = $document->type === DocumentType::CreditNote
-                ? $this->client->document($document->type, $candidates[0]->id)->appliedCents()
-                : null;
+            $header = $candidates[0];
+            $credit = $document->type === DocumentType::CreditNote ? $this->client->document($document->type, $header->id) : null;
 
-            return Reconciliation::found($candidates[0]->id, $candidates[0]->label(), $applied);
+            if ($credit === null || $this->creditsOrigin($document, $credit)) {
+                return Reconciliation::found($header->id, $header->label(), $credit?->appliedCents(), $header->customerId, $header->customerNumber);
+            }
         }
 
         return Reconciliation::inconclusive(Message::get('Moloni already has :count document(s) with the reference :reference in this series that cannot be confirmed as this one; check them in Moloni.', [
@@ -88,6 +91,16 @@ class OnReconciler
         $sentAt = $header->date === null ? null : CarbonImmutable::parse($header->date)->setTimezone(now()->getTimezone());
 
         return $header->customerNumber === OnCustomers::numberOf(InvoiceData::fromArray($invoice)->customer, $sentAt);
+    }
+
+    /**
+     * Whether the credit note credits the row's document and no other.
+     */
+    private function creditsOrigin(InvoiceDocument $document, Document $credit): bool
+    {
+        $origins = array_unique(array_map(fn (DocumentRelation $origin) => $origin->documentId, $credit->origins));
+
+        return array_values($origins) === [data_get($document->payload, 'credit.moloni_document_id')];
     }
 
     private function settlesExactly(InvoiceDocument $receipt, int $documentId): bool

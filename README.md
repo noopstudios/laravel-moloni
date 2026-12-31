@@ -70,7 +70,7 @@ php artisan queue:restart
 php artisan moloni:check
 ```
 
-Corra a migração **antes** de o código novo receber pedidos ou de os workers arrancarem. Se usa a cache de configuração, refaça-a (`php artisan config:cache`). Se o projeto usa o `laravel-commerce`, atualize os dois ao mesmo tempo.
+Antes de atualizar, deixe a fila esvaziar e reconcilie os documentos por confirmar (`unknown`); o CHANGELOG explica porquê. Corra a migração **antes** de o código novo receber pedidos ou de os workers arrancarem. Se usa a cache de configuração, refaça-a (`php artisan config:cache`). Se o projeto usa o `laravel-commerce`, atualize os dois ao mesmo tempo.
 
 ## Variáveis `.env`
 
@@ -395,7 +395,7 @@ $new = Moloni::reissue($document);                       // mesmo tipo, mesmo pa
 $new = Moloni::reissue($document, $payment, dueInDays: 15);
 ```
 
-Substitui uma fatura ou fatura-recibo `issued` ou `unknown` por uma nova, construída com os dados **atuais** do modelo. O documento antigo fica `superseded`; **nada é anulado no Moloni** (um documento emitido continua emitido lá): anule-o depois com `Moloni::cancel()` ou corrija-o com uma nota de crédito, que continuam a aceitá-lo. Não se reemite uma pró-forma. Uma fatura emitida com recibos ou notas de crédito vivos é recusada (`Validation`): anule-os primeiro ou, em vez de reemitir, corrija-a com uma nota de crédito.
+Substitui uma fatura ou fatura-recibo `issued` ou `unknown` por uma nova, construída com os dados **atuais** do modelo. O documento antigo fica `superseded`; **nada é anulado no Moloni** (um documento emitido continua emitido lá): anule-o depois com `Moloni::cancel()` ou corrija-o com uma nota de crédito, que continuam a aceitá-lo. Não se reemite uma pró-forma. Uma fatura emitida com recibos ou notas de crédito vivos é recusada (`Validation`): anule-os primeiro ou, em vez de reemitir, corrija-a com uma nota de crédito. Um documento `unknown` que já tem id do Moloni também é recusado (`Validation`): existe lá, e basta `Moloni::reconcile()` para o confirmar.
 
 ### Reenviar (`retry`)
 

@@ -22,7 +22,8 @@ use Noop\Moloni\Support\Vat;
  * whose series or id cannot be read blocks as well.
  *
  * - None: absent.
- * - Exactly one, with the row's customer and total: found.
+ * - Exactly one, with the row's customer and total (and, for a credit note, crediting exactly the
+ *   row's document): found.
  * - Anything else: inconclusive.
  *
  * Receipts carry no our_reference in Moloni, so a receipt is looked for on the invoices it settles:
@@ -59,7 +60,14 @@ class Reconciler
         }
 
         if (count($blocking) === 1 && $this->adoptable($document, $blocking[0])) {
-            return Reconciliation::found((int) $blocking[0]['document_id'], MoloniClient::documentNumber($blocking[0]));
+            $row = $blocking[0];
+
+            return Reconciliation::found(
+                (int) $row['document_id'],
+                MoloniClient::documentNumber($row),
+                customerId: is_numeric($row['customer_id'] ?? null) ? (int) $row['customer_id'] : null,
+                customerNumber: is_scalar($row['entity_number'] ?? null) ? (string) $row['entity_number'] : null,
+            );
         }
 
         return Reconciliation::inconclusive(Message::get('Moloni already has :count document(s) with the reference :reference in this series that cannot be confirmed as this one; check them in Moloni.', [
@@ -251,7 +259,20 @@ class Reconciler
             // Credit notes are looked for among every type: one whose type cannot be read blocks.
             && ($document->type !== DocumentType::CreditNote || is_numeric($row['document_type_id'] ?? null))
             && $this->sameCustomer($document, $row)
-            && MoloniClient::cents($row['net_value'] ?? null) === $document->expected_total_cents;
+            && MoloniClient::cents($row['net_value'] ?? null) === $document->expected_total_cents
+            && ($document->type !== DocumentType::CreditNote || $this->creditsOrigin($document, (int) $row['document_id']));
+    }
+
+    /**
+     * Whether the Moloni credit note credits the row's document and no other. Only the document
+     * counts, not the value: a credit note on a paid document is associated with 0.
+     */
+    private function creditsOrigin(InvoiceDocument $credit, int $documentId): bool
+    {
+        $associated = $this->client->document($documentId)['associated_documents'] ?? null;
+        $originId = is_array($associated) && count($associated) === 1 ? data_get(array_values($associated), '0.associated_id') : null;
+
+        return is_numeric($originId) && (int) $originId === data_get($credit->payload, 'credit.moloni_document_id');
     }
 
     /**

@@ -392,7 +392,15 @@ class Moloni
             $this->credits->assertStillFits($current);
         }
 
-        $current->fill(['status' => DocumentStatus::Pending, 'error_type' => null, 'error_message' => null, 'attempts' => 0])->save();
+        $current->fill([
+            'status' => DocumentStatus::Pending,
+            'error_type' => null,
+            'error_message' => null,
+            'attempts' => 0,
+            // A document only fails when nothing of it is in Moloni, so it cannot own one found there.
+            // A receipt has a reference of its own, and is only looked for while it has the mark.
+            'insert_sent_at' => $current->type === DocumentType::Receipt ? $current->insert_sent_at : null,
+        ])->save();
     }
 
     /**
@@ -404,6 +412,8 @@ class Moloni
      * the document, the reverse of retry() and resends: outside a transaction the package retries
      * its own; inside a host transaction the deadlock surfaces as Laravel's DeadlockException (or a
      * QueryException) with the host transaction already rolled back: retry the whole unit of work.
+     *
+     * An unknown document whose Moloni id is known is refused too (Validation): reconcile() it first.
      *
      * An invoice-receipt reissued without $payment takes its frozen payment; one adopted with
      * adopt() has none, so it needs $payment (InvalidArgumentException otherwise).
@@ -436,9 +446,15 @@ class Moloni
                     $this->assertNothingDependsOn($old);
 
                     // It may exist in Moloni, and the new one is only looked for by its own reference, in its own company and document set.
-                    if ($old->status === DocumentStatus::Unknown && $old->document_id === null
+                    if ($old->status === DocumentStatus::Unknown
                         && ($old->company_id !== $attributes['company_id'] || $old->document_set_id !== $attributes['document_set_id'] || $old->reference !== $attributes['reference'])) {
                         throw new MoloniException(__('The document :reference may exist in Moloni, and its company, reference or document set is not the one a new document would have. Reconcile it, with the settings it was requested with, before reissuing it.', ['reference' => $old->reference]), FailureType::Validation);
+                    }
+
+                    // Reconciling it compares this customer with that of the lost document. Issuing resolves it again.
+                    if ($old->status === DocumentStatus::Unknown && $this->sameCustomer($old, $attributes)) {
+                        $attributes['customer_id'] = $old->customer_id;
+                        $attributes['customer_number'] = $old->customer_number;
                     }
 
                     $old->status = DocumentStatus::Superseded;
@@ -1005,6 +1021,25 @@ class Moloni
         if (! $reissuable) {
             throw new MoloniException(__('Only an issued or unconfirmed invoice or invoice-receipt can be reissued.'), FailureType::Validation);
         }
+
+        // It is in Moloni: reconciling only reads it back, and it becomes issued.
+        if ($document->status === DocumentStatus::Unknown && $document->document_id !== null) {
+            throw new MoloniException(__('The document :reference is in Moloni, but was not confirmed here. Reconcile it, with the settings it was requested with, before reissuing it.', ['reference' => $document->reference]), FailureType::Validation);
+        }
+    }
+
+    /**
+     * Whether a new document is for the customer of the old one: the same key and tax number.
+     *
+     * @param  array<string, mixed>  $attributes  See attributes().
+     */
+    private function sameCustomer(InvoiceDocument $old, array $attributes): bool
+    {
+        $key = data_get($old->payload, 'invoice.customer.key');
+
+        return $key !== null
+            && $key === data_get($attributes, 'payload.invoice.customer.key')
+            && $old->customer_vat === Vat::normalize($attributes['customer_vat']);
     }
 
     private function assertConvertible(InvoiceDocument $proforma): void

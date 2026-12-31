@@ -1,5 +1,6 @@
 <?php
 
+use Carbon\CarbonImmutable;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Queue\Jobs\FakeJob;
 use Illuminate\Support\Carbon;
@@ -7,6 +8,8 @@ use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Queue;
 use Illuminate\Support\Facades\Schema;
+use Noop\Moloni\Classic\ClassicPlatform;
+use Noop\Moloni\Contracts\Platform;
 use Noop\Moloni\Data\CreditLine;
 use Noop\Moloni\Data\CustomerData;
 use Noop\Moloni\Data\InvoiceData;
@@ -20,6 +23,7 @@ use Noop\Moloni\Facades\Moloni;
 use Noop\Moloni\Jobs\IssueDocument;
 use Noop\Moloni\Models\InvoiceDocument;
 use Noop\Moloni\Models\InvoiceDocumentLink;
+use Noop\Moloni\On\OnPlatform;
 use Noop\Moloni\Settings\MoloniSettings;
 use Noop\Moloni\Tests\Fixtures\FakeLedger;
 use Noop\Moloni\Tests\Fixtures\Order;
@@ -503,4 +507,419 @@ it('tells the reference it sends', function (string $platform) {
     expect(Moloni::referenceFor($order))->toBe('#ORDER-'.$order->id)
         ->and($document->reference)->toBe(Moloni::referenceFor($order))
         ->and($ledger->documents[(int) $document->document_id]['reference'])->toBe(Moloni::referenceFor($order));
+})->with(FakeLedger::platforms());
+
+it('takes a credit note only when it credits the expected document', function (string $platform, bool $same) {
+    $ledger = FakeLedger::open($platform);
+    $invoice = Moloni::invoice(psOrder());
+    $other = Moloni::invoice(psOrder());
+    $ledger->loseNextAnswer();
+    $credit = Moloni::creditNote($invoice);
+
+    if (! $same) {
+        $ledger->documents[7003]['settles'] = [(int) $other->document_id => ['value' => 12300, 'applied' => 12300]];
+    }
+
+    Moloni::reconcile($credit);
+
+    expect($credit->refresh()->status)->toBe($same ? DocumentStatus::Issued : DocumentStatus::Unknown)
+        ->and($credit->document_id)->toBe($same ? 7003 : null)
+        ->and($ledger->inserts)->toBe(3);
+})->with(FakeLedger::platforms())->with(['its own' => [true], 'of another invoice' => [false]]);
+
+/** An order of 12.30 whose customer has no data at all: Moloni's generic final consumer. */
+function psAnonymousOrder(FakeLedger $ledger, string $key): Order
+{
+    // Classic has it from the start; Moloni ON creates it when it is needed.
+    if (config('moloni.platform') === 'classic') {
+        $ledger->customers[399] = ['id' => 399, 'number' => '9999', 'name' => 'Consumidor final', 'vat' => '999999990'];
+    }
+
+    Order::$invoiceDataUsing = fn () => new InvoiceData(
+        new CustomerData($key, null, null, null, null, null, null),
+        [new InvoiceLine('Coffee', 1, '10', 23)],
+    );
+
+    return Order::create(['customer_vat' => '']);
+}
+
+it('does not take the lost document of another order for its own', function (string $platform, bool $generic) {
+    $ledger = FakeLedger::open($platform);
+    Order::$referenceUsing = fn () => 'SAME';
+    $order = fn (string $key) => $generic ? psAnonymousOrder($ledger, $key) : psOrder();
+    $ledger->loseNextAnswer();
+    $first = Moloni::invoice($order('ANA'));
+
+    $second = Moloni::invoice($order('RUI'));
+
+    expect($second->status)->toBe(DocumentStatus::Unknown)
+        ->and($second->error_type)->toBe('ambiguous_reconciliation')
+        ->and($second->document_id)->toBeNull()
+        ->and($ledger->inserts)->toBe(1);
+
+    // Never sent, the second one does not stop the first one from finding its document.
+    Moloni::reconcile($first);
+    Moloni::reconcile($second);
+
+    expect($first->refresh()->document_id)->toBe(7001)
+        ->and($second->refresh()->document_id)->toBe(7002)
+        ->and($ledger->inserts)->toBe(2);
+})->with(FakeLedger::platforms())->with(['the generic customer' => [true], 'one customer' => [false]]);
+
+it('does not take the document another order is still issuing', function (string $platform) {
+    $ledger = FakeLedger::open($platform);
+    Order::$referenceUsing = fn () => 'SAME';
+    $ledger->loseNextAnswer();
+    $first = Moloni::invoice(psOrder());
+    $first->fill(['status' => DocumentStatus::Issuing])->save();
+
+    $second = Moloni::invoice(psOrder());
+
+    expect($second->status)->toBe(DocumentStatus::Unknown)
+        ->and($second->document_id)->toBeNull()
+        ->and($ledger->inserts)->toBe(1);
+})->with(FakeLedger::platforms());
+
+it('does not take the document a superseded one of another order may have left', function (string $platform) {
+    $ledger = FakeLedger::open($platform);
+    Order::$referenceUsing = fn () => 'SAME';
+    $ledger->loseNextAnswer();
+    $lost = Moloni::invoice(psAnonymousOrder($ledger, 'ANA'));
+    Queue::fake();
+    $reissue = Moloni::reissue($lost);
+    $second = Moloni::invoice(psAnonymousOrder($ledger, 'RUI'));
+
+    runIssueJob($second);
+    expect($second->refresh()->status)->toBe(DocumentStatus::Unknown);
+
+    // Its own reissue finds it, and from then on the superseded one stops nobody.
+    runIssueJob($reissue);
+    expect($reissue->refresh()->document_id)->toBe(7001);
+    $ledger->loseNextAnswer();
+    runIssueJob($second);
+    runIssueJob($second);
+
+    expect($second->refresh()->status)->toBe(DocumentStatus::Issued)
+        ->and($second->document_id)->toBe(7002)
+        ->and($ledger->inserts)->toBe(2);
+})->with(FakeLedger::platforms());
+
+it('takes its lost document while another customer with the reference has one unresolved', function (string $platform) {
+    $ledger = FakeLedger::open($platform);
+    Order::$referenceUsing = fn () => 'SAME';
+    $ledger->loseNextRequest();
+    Moloni::invoice(psOrder('', 'ANA'));
+    $ledger->loseNextAnswer();
+    $second = Moloni::invoice(psOrder('', 'RUI'));
+
+    Moloni::reconcile($second);
+
+    expect($second->refresh()->status)->toBe(DocumentStatus::Issued)
+        ->and($second->document_id)->toBe(7001);
+})->with(FakeLedger::platforms());
+
+it('settles an invoice recovered by its reissue', function (string $platform) {
+    $ledger = FakeLedger::open($platform);
+    $ledger->loseNextAnswer();
+    $order = psOrder();
+    $lost = Moloni::invoice($order);
+    // Another key: the reissue does not know the Moloni customer of the lost one.
+    psOrder(key: 'RENAMED');
+
+    $invoice = Moloni::reissue($lost);
+
+    expect($invoice->document_id)->toBe(7001)
+        ->and($invoice->customer_id)->toBe($ledger->documents[7001]['customer'])
+        ->and($invoice->customer_number)->toBe('GR26-ACME');
+
+    Moloni::receipt($order, [[$invoice, 12300]], psPayment(12300));
+    $credit = Moloni::creditNote($invoice);
+
+    expect($credit->status)->toBe(DocumentStatus::Issued)
+        ->and($ledger->owed(7001))->toBe(0);
+})->with(FakeLedger::platforms());
+
+it('fails a document that was never sent whatever another order with its reference lost', function (string $platform) {
+    $ledger = FakeLedger::open($platform);
+    Order::$referenceUsing = fn () => 'SAME';
+    $ledger->loseNextAnswer();
+    $lost = Moloni::invoice(psOrder());
+    Queue::fake();
+    Moloni::reissue($lost);
+    $other = Moloni::invoice(psOrder());
+    useMoloniSettings(['company_id' => 6]);
+
+    runIssueJob($other);
+
+    expect($other->refresh()->status)->toBe(DocumentStatus::Failed)
+        ->and($other->error_type)->toBe(IssueDocument::COMPANY_CHANGED);
+})->with(FakeLedger::platforms());
+
+it('does not reissue an unconfirmed document whose Moloni id is known, which reconciling finishes', function (string $platform) {
+    $ledger = FakeLedger::open($platform);
+    $document = Moloni::invoice(psOrder());
+    // The worker died after saving the id; the job ran again while another company was configured.
+    $document->fill(['status' => DocumentStatus::Issuing, 'document_number' => null, 'issued_at' => null])->save();
+    useMoloniSettings(['company_id' => 6]);
+    runIssueJob($document);
+    expect($document->refresh()->status)->toBe(DocumentStatus::Unknown)
+        ->and($document->document_id)->toBe(7001);
+    useMoloniSettings(['company_id' => 5]);
+    Order::$referenceUsing = fn () => 'RENUMBERED';
+
+    expect(fn () => Moloni::reissue($document))->toThrow(MoloniException::class, 'before reissuing it')
+        ->and($document->refresh()->status)->toBe(DocumentStatus::Unknown);
+
+    Moloni::reconcile($document);
+
+    expect($document->refresh()->status)->toBe(DocumentStatus::Issued)
+        ->and($document->document_number)->toBe('S/1')
+        ->and($ledger->inserts)->toBe(1);
+})->with(FakeLedger::platforms());
+
+it('finds the lost document of a final consumer whose number was built in another year', function (string $platform) {
+    $ledger = FakeLedger::open($platform);
+    $ledger->loseNextAnswer();
+    $lost = Moloni::invoice(psOrder('', 'ANA'));
+    // The customer was resolved just before midnight on 31 December, and the document sent after it.
+    $ledger->documents[7001]['date'] = '2027-01-01T00:00:01.000Z';
+
+    $new = Moloni::reissue($lost);
+
+    expect($new->status)->toBe(DocumentStatus::Issued)
+        ->and($new->document_id)->toBe(7001)
+        ->and($ledger->inserts)->toBe(1);
+})->with(FakeLedger::platforms());
+
+it('resolves the customer again when the lost document never arrived', function (string $platform) {
+    $ledger = FakeLedger::open($platform);
+    $ledger->loseNextRequest();
+    $lost = Moloni::invoice(psOrder('', 'ANA'));
+    Queue::fake();
+    $new = Moloni::reissue($lost);
+    expect($lost->customer_id)->not->toBeNull()
+        ->and($new->customer_id)->toBe($lost->customer_id)
+        ->and($new->customer_number)->toBe('GR26-ANAF');
+    // Without a creation date, the customer gets another number in another year.
+    travelTo(Carbon::parse('2027-01-02 10:00:00'));
+
+    psRun($new);
+
+    expect($new->status)->toBe(DocumentStatus::Issued)
+        ->and($new->customer_number)->toBe('GR27-ANAF')
+        ->and($new->customer_id)->not->toBe($lost->customer_id)
+        ->and($ledger->valid(DocumentType::Invoice)[0]['customer'])->toBe($new->customer_id);
+})->with(FakeLedger::platforms());
+
+it('does not give a reissue the Moloni customer of the lost document of someone else', function (string $platform, string $vat, string $key) {
+    $ledger = FakeLedger::open($platform);
+    $ledger->loseNextAnswer();
+    $order = psOrder('', 'ANA');
+    $lost = Moloni::invoice($order);
+    $order->update(['customer_vat' => $vat]);
+    psOrder('', $key);
+
+    $new = Moloni::reissue($lost);
+
+    expect($new->customer_id)->toBeNull()
+        ->and($new->status)->toBe(DocumentStatus::Unknown)
+        ->and($ledger->inserts)->toBe(1);
+})->with(FakeLedger::platforms())->with(['another key' => ['', 'RUI'], 'another VAT' => ['509999999', 'ANA']]);
+
+it('does not take a document cancelled before the lost one was sent for its replacement', function (string $platform) {
+    $ledger = FakeLedger::open($platform);
+    Order::$referenceUsing = fn () => 'SAME';
+    $order = psOrder();
+    $ledger->refuseNext();
+    $retried = Moloni::invoice($order);
+    expect($retried->status)->toBe(DocumentStatus::Failed);
+    Moloni::cancel(Moloni::invoice($order), 'Wrong');
+    travel(1)->minutes();
+    $ledger->loseNextAnswer();
+    Moloni::retry($retried);
+    travel(1)->minutes();
+    Queue::fake();
+    $reissue = Moloni::reissue($retried);
+    $other = Moloni::invoice(psOrder());
+
+    runIssueJob($other);
+    runIssueJob($reissue);
+
+    expect($other->refresh()->status)->toBe(DocumentStatus::Unknown)
+        ->and($reissue->refresh()->document_id)->toBe(7002)
+        ->and($ledger->inserts)->toBe(3);
+})->with(FakeLedger::platforms());
+
+it('does not let a refused document that was retried block the lost one of another order', function (string $platform) {
+    $ledger = FakeLedger::open($platform);
+    Order::$referenceUsing = fn () => 'SAME';
+    $ledger->refuseNext();
+    $refused = Moloni::invoice(psOrder());
+    $ledger->loseNextAnswer();
+    $lost = Moloni::invoice(psOrder());
+    Moloni::retry($refused);
+    expect($refused->refresh()->status)->toBe(DocumentStatus::Unknown);
+
+    Moloni::reconcile($lost);
+    Moloni::reconcile($refused);
+
+    expect($lost->refresh()->document_id)->toBe(7001)
+        ->and($refused->refresh()->document_id)->toBe(7002)
+        ->and($ledger->inserts)->toBe(3);
+})->with(FakeLedger::platforms());
+
+it('stops protecting a lost document once its reissue proved it absent', function (string $platform) {
+    $ledger = FakeLedger::open($platform);
+    Order::$referenceUsing = fn () => 'SAME';
+    $ledger->loseNextRequest();
+    $absent = Moloni::invoice(psOrder());
+    Queue::fake();
+    $reissue = Moloni::reissue($absent);
+    travel(300)->seconds();
+    $ledger->refuseNext();
+    runIssueJob($reissue);
+    expect($reissue->refresh()->status)->toBe(DocumentStatus::Failed);
+    $other = Moloni::invoice(psOrder());
+    $ledger->loseNextAnswer();
+    runIssueJob($other);
+
+    runIssueJob($other);
+
+    expect($other->refresh()->status)->toBe(DocumentStatus::Issued)
+        ->and($other->document_id)->toBe(7001);
+})->with(FakeLedger::platforms());
+
+it('does not block another order for one proven absent that could not be prepared', function (string $platform) {
+    $ledger = FakeLedger::open($platform);
+    Order::$referenceUsing = fn () => 'SAME';
+    $ledger->loseNextRequest();
+    $absent = Moloni::invoice(psOrder());
+    Queue::fake();
+    travel(300)->seconds();
+    app()->bind(Platform::class, fn () => $platform === 'on' ? new class extends OnPlatform
+    {
+        public function prepare(InvoiceDocument $document, CarbonImmutable $today): array
+        {
+            throw new MoloniException('Down.', FailureType::Transient);
+        }
+    } : new class extends ClassicPlatform
+    {
+        public function prepare(InvoiceDocument $document, CarbonImmutable $today): array
+        {
+            throw new MoloniException('Down.', FailureType::Transient);
+        }
+    });
+    expect(fn () => runIssueJob($absent))->toThrow(MoloniException::class, 'Down.');
+    app()->bind(Platform::class, fn () => $platform === 'on' ? new OnPlatform : new ClassicPlatform);
+    $other = Moloni::invoice(psOrder());
+    $ledger->loseNextAnswer();
+    runIssueJob($other);
+    // The absent one finds the document of the other order, and must not claim it.
+    runIssueJob($absent);
+
+    runIssueJob($other);
+
+    expect($absent->refresh()->status)->toBe(DocumentStatus::Unknown)
+        ->and($other->refresh()->document_id)->toBe(7001);
+})->with(FakeLedger::platforms());
+
+it('keeps protecting a lost document while its absence is not proven', function (string $platform, string $case) {
+    $ledger = FakeLedger::open($platform);
+    $case === 'waiting' ? $ledger->loseNextRequest() : $ledger->loseNextAnswer();
+    $lost = Moloni::invoice(psOrder());
+    Queue::fake();
+    $reissue = Moloni::reissue($lost);
+
+    if ($case === 'another document set') {
+        // As 0.2 let it be reissued.
+        $reissue->fill(['document_set_id' => 45])->save();
+        travel(300)->seconds();
+    } elseif ($case === 'unreadable') {
+        travel(300)->seconds();
+        $ledger->lookupStatus = 503;
+    } elseif ($case === 'inconclusive') {
+        travel(300)->seconds();
+        $ledger->documents[7001]['total'] = 1;
+    }
+
+    psGiveUp($reissue);
+
+    expect($lost->refresh()->insert_sent_at)->not->toBeNull();
+})->with([
+    'on, waiting' => ['on', 'waiting'],
+    ...collect(['classic', 'on'])->crossJoin(['another document set', 'unreadable', 'inconclusive'])->mapWithKeys(fn (array $case) => [implode(', ', $case) => $case])->all(),
+]);
+
+it('asks the primary database who owns a document', function (string $platform, bool $lost) {
+    $ledger = FakeLedger::open($platform);
+    Order::$referenceUsing = fn () => 'SAME';
+    Queue::fake();
+    $first = Moloni::invoice(psOrder());
+    $second = Moloni::invoice(psOrder());
+    // A replica that has not seen the first one being sent yet.
+    $replica = tempnam(sys_get_temp_dir(), 'moloni');
+    unlink($replica);
+    DB::statement("VACUUM INTO '{$replica}'");
+    $lost ? $ledger->loseNextAnswer() : null;
+    runIssueJob($first);
+    DB::connection()->setReadPdo(new PDO("sqlite:{$replica}"));
+
+    runIssueJob($second);
+
+    DB::connection()->setReadPdo(null);
+    unlink($replica);
+    expect($second->refresh()->status)->toBe($lost ? DocumentStatus::Unknown : DocumentStatus::Issued)
+        ->and($second->document_id)->toBe($lost ? null : 7002);
+})->with(FakeLedger::platforms())->with(['lost' => [true], 'recorded' => [false]])
+    ->skip(fn () => DB::getDriverName() !== 'sqlite', 'Uses a copy of the SQLite database as the replica.');
+
+it('tells references apart by case whatever the collation of the database', function (string $platform) {
+    $ledger = FakeLedger::open($platform);
+    // As MySQL compares them.
+    Schema::table('invoice_documents', fn (Blueprint $table) => $table->string('reference')->collation('nocase')->change());
+    Order::$referenceUsing = fn () => 'abc';
+    $ledger->loseNextRequest();
+    Moloni::invoice(psOrder());
+    Order::$referenceUsing = fn () => 'ABC';
+    $ledger->loseNextAnswer();
+    $document = Moloni::invoice(psOrder());
+
+    Moloni::reconcile($document);
+
+    expect($document->refresh()->document_id)->toBe(7001);
+})->with(FakeLedger::platforms())->skip(fn () => DB::getDriverName() !== 'sqlite', 'The collation is named otherwise.');
+
+it('takes a credit note of its document whatever another one with the reference credits', function (string $platform) {
+    $ledger = FakeLedger::open($platform);
+    Order::$referenceUsing = fn () => 'SAME';
+    $invoice = Moloni::invoice(psOrder());
+    $other = Moloni::invoice(psOrder());
+    $ledger->loseNextAnswer();
+    $credit = Moloni::creditNote($invoice);
+    $ledger->loseNextRequest();
+    $rival = Moloni::creditNote($other);
+    // Two requested at once can get the same number.
+    $rival->fill(['reference' => $credit->reference])->save();
+
+    Moloni::reconcile($credit);
+
+    expect($credit->refresh()->status)->toBe(DocumentStatus::Issued)
+        ->and($credit->document_id)->toBe(7003);
+})->with(FakeLedger::platforms());
+
+it('records the customer of the document it finds, not the one it expected', function (string $platform) {
+    $ledger = FakeLedger::open($platform);
+    $ledger->loseNextRequest();
+    $order = psOrder();
+    $lost = Moloni::invoice($order);
+    $ledger->customers[390] = ['id' => 390, 'number' => 'OTHER', 'name' => 'Acme', 'vat' => '509999999'];
+    $ledger->add(DocumentType::Invoice, $lost->reference, 12300, 390);
+
+    $invoice = Moloni::reissue($lost);
+    Moloni::receipt($order, [[$invoice, 12300]], psPayment(12300));
+
+    expect($lost->customer_id)->toBe(301)
+        ->and($invoice->customer_id)->toBe(390)
+        ->and($invoice->customer_number)->toBe('OTHER')
+        ->and($ledger->valid(DocumentType::Receipt)[0]['customer'])->toBe(390);
 })->with(FakeLedger::platforms());
