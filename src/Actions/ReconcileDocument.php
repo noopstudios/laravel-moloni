@@ -2,7 +2,7 @@
 
 namespace Noop\Moloni\Actions;
 
-use Illuminate\Database\Eloquent\Builder;
+use Illuminate\Database\Eloquent\Collection;
 use Illuminate\Support\Facades\Event;
 use Noop\Moloni\Contracts\Platform;
 use Noop\Moloni\Data\Reconciliation;
@@ -97,71 +97,103 @@ class ReconcileDocument
         return $this->lostPredecessor($document) !== null;
     }
 
+    /**
+     * To be called once the lookup found nothing after secondsUntilAbsenceIsProven(): neither this
+     * invoice nor those it reissues are in Moloni, so none of them can own a document found there
+     * later. One of another document set was not looked for, and keeps its mark. Pro-formas and
+     * receipts are only looked for while they have theirs.
+     */
+    public function markAbsent(InvoiceDocument $document): void
+    {
+        if (! in_array($document->type, [DocumentType::Invoice, DocumentType::InvoiceReceipt], true)) {
+            return;
+        }
+
+        InvoiceDocument::query()
+            ->whereKey($this->lostPredecessors($document)->where('document_set_id', $document->document_set_id)->modelKeys())
+            ->update(['insert_sent_at' => null]);
+        $document->insert_sent_at = null;
+        $document->save();
+    }
+
     private function lostPredecessor(InvoiceDocument $document): ?InvoiceDocument
     {
         // Not by document set: before 0.3 a lost document could be reissued in another one.
+        return $this->lostPredecessors($document)->sortByDesc('insert_sent_at')->first();
+    }
+
+    /**
+     * @return Collection<int, InvoiceDocument>
+     */
+    private function lostPredecessors(InvoiceDocument $document): Collection
+    {
         return $this->sentWithoutId($document)
-            ->where('status', DocumentStatus::Superseded)
-            ->where('invoiceable_type', $document->invoiceable_type)
-            ->where('invoiceable_id', $document->invoiceable_id)
-            ->where('id', '<', $document->getKey())
-            ->orderByDesc('insert_sent_at')
-            ->first();
+            ->filter(fn (InvoiceDocument $other) => $other->status === DocumentStatus::Superseded && self::sameInvoiceable($other, $document));
     }
 
     /**
      * Whether the document found, issued to $customerId, may be the lost one of another invoiceable:
      * another row with the reference, in the document set, was sent for that customer and is still
-     * unresolved. A superseded row is resolved once a later one of its invoiceable has a Moloni id,
-     * as that one looked for it first.
+     * unresolved. Credit notes are told apart by the document they credit, already verified.
      */
     private function mayBelongToAnother(InvoiceDocument $document, ?int $customerId): bool
     {
-        $invoiceable = fn (InvoiceDocument $row) => [$row->invoiceable_type, (string) $row->invoiceable_id];
+        $credited = fn (InvoiceDocument $row) => data_get($row->payload, 'credit.moloni_document_id');
 
         return $this->sentWithoutId($document)
-            ->where('document_set_id', $document->document_set_id)
-            ->whereIn('status', [DocumentStatus::Issuing, DocumentStatus::Unknown, DocumentStatus::Superseded])
-            ->get()
-            ->contains(fn (InvoiceDocument $other) => $invoiceable($other) !== $invoiceable($document)
+            ->contains(fn (InvoiceDocument $other) => $other->document_set_id === $document->document_set_id
+                && in_array($other->status, [DocumentStatus::Issuing, DocumentStatus::Unknown, DocumentStatus::Superseded], true)
+                && ! self::sameInvoiceable($other, $document)
                 && ($customerId === null || $other->customer_id === null || $other->customer_id === $customerId)
-                && ($other->status !== DocumentStatus::Superseded || ! $this->resolvedLater($other)));
+                && $credited($other) === $credited($document)
+                && ($other->status !== DocumentStatus::Superseded || ! $this->replaced($other)));
     }
 
-    private function resolvedLater(InvoiceDocument $superseded): bool
+    /**
+     * Whether a document requested after this one was sent has a Moloni id: it looked for this one
+     * first. Ids do not tell the order, as a retried document is sent after newer ones.
+     */
+    private function replaced(InvoiceDocument $superseded): bool
     {
-        return $this->sameRequest($superseded)
-            ->where('document_set_id', $superseded->document_set_id)
-            ->where('invoiceable_type', $superseded->invoiceable_type)
-            ->where('invoiceable_id', $superseded->invoiceable_id)
-            ->where('id', '>', $superseded->getKey())
-            ->whereNotNull('document_id')
-            ->exists();
+        return $this->sameRequest($superseded)->contains(fn (InvoiceDocument $other) => $other->document_id !== null
+            && $other->document_set_id === $superseded->document_set_id
+            && self::sameInvoiceable($other, $superseded)
+            && $other->created_at > $superseded->insert_sent_at);
+    }
+
+    private static function sameInvoiceable(InvoiceDocument $a, InvoiceDocument $b): bool
+    {
+        return $a->invoiceable_type === $b->invoiceable_type && (string) $a->invoiceable_id === (string) $b->invoiceable_id;
     }
 
     /**
      * The other rows that may have left a document in Moloni that is not recorded.
      *
-     * @return Builder<InvoiceDocument>
+     * @return Collection<int, InvoiceDocument>
      */
-    private function sentWithoutId(InvoiceDocument $document): Builder
+    private function sentWithoutId(InvoiceDocument $document): Collection
     {
-        return $this->sameRequest($document)->whereNull('document_id')->whereNotNull('insert_sent_at');
+        return $this->sameRequest($document)->filter(fn (InvoiceDocument $other) => $other->document_id === null && $other->insert_sent_at !== null);
     }
 
     /**
-     * The other rows whose document would be looked for in the same place.
+     * The other rows whose document would be looked for by the same reference. Read from the primary
+     * database, as a replica may not have what another worker just wrote; and compared again here, as
+     * MySQL's collations take "#ABC" for "#abc".
      *
-     * @return Builder<InvoiceDocument>
+     * @return Collection<int, InvoiceDocument>
      */
-    private function sameRequest(InvoiceDocument $document): Builder
+    private function sameRequest(InvoiceDocument $document): Collection
     {
         return InvoiceDocument::query()
+            ->useWritePdo()
             ->where('platform', $document->platform)
             ->where('company_id', $document->company_id)
             ->where('type', $document->type)
             ->where('reference', $document->reference)
-            ->whereKeyNot($document->getKey());
+            ->whereKeyNot($document->getKey())
+            ->get()
+            ->filter(fn (InvoiceDocument $other) => $other->reference === $document->reference);
     }
 
     /**
@@ -212,6 +244,7 @@ class ReconcileDocument
     private function recordedElsewhere(InvoiceDocument $document, int $documentId): bool
     {
         return InvoiceDocument::query()
+            ->useWritePdo()
             ->where('platform', $document->platform)
             ->where('company_id', $document->company_id)
             ->where('document_id', $documentId)

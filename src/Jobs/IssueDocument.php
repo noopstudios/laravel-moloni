@@ -284,6 +284,8 @@ class IssueDocument implements ShouldBeUnique, ShouldQueue
             return;
         }
 
+        $reconcile->markAbsent($document);
+
         try {
             $prepared = $platform->prepare($document, Moloni::today());
         } catch (MoloniException $e) {
