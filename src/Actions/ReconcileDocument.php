@@ -77,6 +77,7 @@ class ReconcileDocument
             ->where('status', DocumentStatus::Superseded)
             ->whereNull('document_id')
             ->whereKeyNot($document->getKey())
+            ->whereNotNull('insert_sent_at')
             ->orderByDesc('insert_sent_at')
             ->first()?->insert_sent_at;
         $sentAt = collect([$uncertain, $reissued])->filter()->max();

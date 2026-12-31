@@ -16,6 +16,7 @@ use Noop\Moloni\Facades\Moloni;
 use Noop\Moloni\Jobs\IssueDocument;
 use Noop\Moloni\Models\InvoiceDocument;
 use Noop\Moloni\Models\InvoiceDocumentLink;
+use Noop\Moloni\Settings\MoloniSettings;
 use Noop\Moloni\Tests\Fixtures\FakeLedger;
 use Noop\Moloni\Tests\Fixtures\Order;
 
@@ -355,4 +356,20 @@ it('never acts on the documents of the other platform', function (string $platfo
     expect($lost->fresh()?->status)->toBe(DocumentStatus::Unknown)
         ->and($lost->fresh()?->error_type)->toBe(IssueDocument::PLATFORM_CHANGED)
         ->and(InvoiceDocument::query()->openForVat('509999999')->count())->toBe(0);
+})->with(FakeLedger::platforms());
+
+it('does not reissue a lost document once its document set was changed', function (string $platform) {
+    $ledger = FakeLedger::open($platform);
+    $ledger->loseNextAnswer();
+    $document = Moloni::invoice(psOrder());
+    $sets = app(MoloniSettings::class)->document_sets;
+    useMoloniSettings(['document_sets' => [...$sets, 'invoice' => 45]]);
+
+    expect(fn () => Moloni::reissue($document))->toThrow(MoloniException::class, 'Reconcile it before reissuing it')
+        ->and($document->refresh()->status)->toBe(DocumentStatus::Unknown);
+
+    Moloni::reconcile($document);
+
+    expect($document->refresh()->status)->toBe(DocumentStatus::Issued)
+        ->and($ledger->inserts)->toBe(1);
 })->with(FakeLedger::platforms());

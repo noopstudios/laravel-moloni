@@ -434,6 +434,12 @@ class Moloni
                     $old = InvoiceDocument::query()->whereKey($document->getKey())->lockForUpdate()->firstOrFail();
                     $this->assertReissuable($old);
                     $this->assertNothingDependsOn($old);
+
+                    // It may exist in Moloni, and the new one is only looked for in its own document set.
+                    if ($old->status === DocumentStatus::Unknown && $old->document_id === null && $old->document_set_id !== $attributes['document_set_id']) {
+                        throw new MoloniException(__('The document :reference may exist in Moloni in another document set than the one now configured. Reconcile it before reissuing it.', ['reference' => $old->reference]), FailureType::Validation);
+                    }
+
                     $old->status = DocumentStatus::Superseded;
                     $old->save();
                     $converts = $old->payload['converts'] ?? null;

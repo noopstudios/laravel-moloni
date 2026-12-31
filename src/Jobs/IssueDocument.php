@@ -399,7 +399,8 @@ class IssueDocument implements ShouldBeUnique, ShouldQueue
 
     /**
      * Reads the inserted document back for its number and total. The document is issued whatever
-     * the read-back says; a total that differs from the expected one is flagged.
+     * the read-back says; a total, or an amount taken off a debt, that differs from the expected one
+     * is flagged.
      */
     private function finish(InvoiceDocument $document, Platform $platform, bool $announce = true): void
     {
@@ -416,6 +417,13 @@ class IssueDocument implements ShouldBeUnique, ShouldQueue
                 $errorMessage = Message::get('Moloni computed a total of :moloni instead of :expected.', [
                     'moloni' => $total === null ? '?' : number_format($total / 100, 2, '.', ''),
                     'expected' => number_format($document->expected_total_cents / 100, 2, '.', ''),
+                ]);
+            } elseif ($remote->appliedCents !== null && $remote->appliedCents !== ($applied = data_get($document->payload, 'credit.applied_cents'))) {
+                // Something changed the debt between the last check and the insert: the balances differ.
+                $errorType = self::TOTAL_MISMATCH;
+                $errorMessage = Message::get('Moloni took :moloni off the debt of the credited document instead of :expected.', [
+                    'moloni' => number_format($remote->appliedCents / 100, 2, '.', ''),
+                    'expected' => is_int($applied) ? number_format($applied / 100, 2, '.', '') : '?',
                 ]);
             }
         } catch (Throwable $e) {

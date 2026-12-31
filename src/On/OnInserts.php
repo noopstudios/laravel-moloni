@@ -66,6 +66,16 @@ class OnInserts
         $input = $prepared['input'] ?? null;
         $payment = $prepared['payment'] ?? null;
 
+        try {
+            return $this->create($type, $input, $payment);
+        } catch (InvalidArgumentException $e) {
+            // The client refuses what it is given before sending anything.
+            throw new MoloniException($e->getMessage(), FailureType::Validation);
+        }
+    }
+
+    private function create(DocumentType $type, mixed $input, mixed $payment): int
+    {
         return match (true) {
             $type === DocumentType::Receipt && $input instanceof ReceiptInput => $this->client->createReceipt($input),
             $type === DocumentType::Proforma && $input instanceof DocumentInput => $this->client->createProforma($input),

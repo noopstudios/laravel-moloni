@@ -17,6 +17,7 @@ use Noop\Moloni\Enums\DocumentType;
 use Noop\Moloni\Enums\FailureType;
 use Noop\Moloni\Exceptions\MoloniException;
 use Noop\Moloni\Models\InvoiceDocument;
+use Noop\Moloni\On\Data\DocumentRelation;
 use Noop\Moloni\On\Data\ExemptionReason;
 use Noop\Moloni\On\Data\Tax;
 use Noop\Moloni\Support\Message;
@@ -104,9 +105,18 @@ class OnPlatform implements Platform
 
     public function document(DocumentType $type, int $documentId): RemoteDocument
     {
-        $header = app(OnClient::class)->header($type, $documentId);
+        $client = app(OnClient::class);
+        $applied = null;
 
-        return new RemoteDocument(number: $header->label(), totalCents: $header->totalCents, cancelled: $header->isNullified);
+        if ($type === DocumentType::CreditNote) {
+            $document = $client->document($type, $documentId);
+            $header = $document->header;
+            $applied = array_sum(array_map(fn (DocumentRelation $origin) => $origin->appliedCents, $document->origins));
+        } else {
+            $header = $client->header($type, $documentId);
+        }
+
+        return new RemoteDocument(number: $header->label(), totalCents: $header->totalCents, cancelled: $header->isNullified, appliedCents: $applied);
     }
 
     public function adoptable(DocumentType $type, int $documentId, int $companyId): AdoptableDocument

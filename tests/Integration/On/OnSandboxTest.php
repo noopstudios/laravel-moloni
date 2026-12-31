@@ -477,3 +477,15 @@ it('adopts documents through the package and credits them', function () {
         ->and($credit->error_type)->toBeNull()
         ->and(onSandboxOwed($invoice))->toBe($invoice->outstandingCents());
 });
+
+it('keeps the name of a line as it was sent, which credit notes compare', function () {
+    onSandboxPackage();
+    Order::$invoiceDataUsing = fn () => new InvoiceData(
+        new CustomerData('DOCS', null, 'Cliente de Teste', null, 'Rua de Teste 1', '1000-001', 'Lisboa'),
+        [new InvoiceLine("  Linha <b>&amp; \"ç\"</b>  à\tprova 🧾 ", 1, '10', 23, reference: ON_SANDBOX_PRODUCT)],
+    );
+    $credit = Moloni::creditNote(Moloni::invoice(onSandboxOrder()));
+
+    expect($credit->error_message)->toBeNull()
+        ->and($credit->status)->toBe(DocumentStatus::Issued);
+});

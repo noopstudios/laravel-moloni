@@ -27,6 +27,8 @@ final class FakeLedger
 
     private const TAX = 82;
 
+    private const SETS = ['proforma' => 40, 'invoice' => 41, 'invoice_receipt' => 42, 'receipt' => 43, 'credit_note' => 44];
+
     /** @var array<int, LedgerDocument> */
     public array $documents = [];
 
@@ -51,7 +53,7 @@ final class FakeLedger
     public static function open(string $platform): self
     {
         $ledger = new self($platform === OnPlatform::KEY);
-        useIssueSettings(['document_sets' => ['proforma' => 40, 'invoice' => 41, 'invoice_receipt' => 42, 'receipt' => 43, 'credit_note' => 44]]);
+        useIssueSettings(['document_sets' => self::SETS]);
         config(['moloni.platform' => $platform]);
 
         if ($ledger->on) {
@@ -143,13 +145,7 @@ final class FakeLedger
         $this->documents[$id] = [
             'id' => $id,
             'type' => $type,
-            'set' => match ($type) {
-                DocumentType::Proforma => 40,
-                DocumentType::Invoice => 41,
-                DocumentType::InvoiceReceipt => 42,
-                DocumentType::Receipt => 43,
-                DocumentType::CreditNote => 44,
-            },
+            'set' => self::SETS[$type->value],
             'number' => count($this->documents) + 1,
             'date' => now()->toIso8601ZuluString('millisecond'),
             'due' => $due,
@@ -186,6 +182,10 @@ final class FakeLedger
             return 'customer';
         }
 
+        if ($set !== self::SETS[$type->value]) {
+            return 'series';
+        }
+
         $settles = [];
 
         foreach ($relations as $id => $cents) {
@@ -218,9 +218,7 @@ final class FakeLedger
             ];
         }
 
-        $id = $this->add($type, $reference, $total ?? $this->total($lines), $customer, $settles, $lines, $due);
-
-        return $this->documents[$id]['set'] === $set ? $id : 'series';
+        return $this->add($type, $reference, $total ?? $this->total($lines), $customer, $settles, $lines, $due);
     }
 
     /**

@@ -274,5 +274,7 @@
     "Moloni would take another amount off the debt of the document credited by :reference: receipts or credit notes on it have not reached Moloni yet, or changed since it was requested.": "O Moloni descontaria outro valor à dívida do documento creditado por :reference: há recibos ou notas de crédito desse documento que ainda não chegaram ao Moloni, ou que mudaram desde o pedido.",
     "Moloni ON accepts at most :max decimals in a quantity, and \":line\" has :quantity.": "O Moloni ON aceita no máximo :max casas decimais numa quantidade, e \":line\" tem :quantity.",
     "Moloni ON gives no links to PDFs: use the bytes of the PDF instead (Moloni::pdfBytes()).": "O Moloni ON não dá ligações para os PDF: use antes o conteúdo do PDF (Moloni::pdfBytes()).",
-    "The text \":text\" is too long for Moloni ON: it has :length characters, and at most :max are accepted.": "O texto «:text» é demasiado longo para o Moloni ON: tem :length caracteres e são aceites no máximo :max."
+    "The text \":text\" is too long for Moloni ON: it has :length characters, and at most :max are accepted.": "O texto «:text» é demasiado longo para o Moloni ON: tem :length caracteres e são aceites no máximo :max.",
+    "Moloni took :moloni off the debt of the credited document instead of :expected.": "O Moloni abateu :moloni à dívida do documento creditado, em vez de :expected.",
+    "The document :reference may exist in Moloni in another document set than the one now configured. Reconcile it before reissuing it.": "O documento :reference pode existir no Moloni noutra série que não a configurada agora. Reconcilie-o antes de o reemitir."
 }

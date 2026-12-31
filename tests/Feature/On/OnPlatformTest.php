@@ -19,11 +19,13 @@ use Noop\Moloni\Enums\FailureType;
 use Noop\Moloni\Events\DocumentIssued;
 use Noop\Moloni\Exceptions\MoloniException;
 use Noop\Moloni\Facades\Moloni;
+use Noop\Moloni\Jobs\IssueDocument;
 use Noop\Moloni\Models\InvoiceDocument;
 use Noop\Moloni\Settings\SettingsCheck;
 use Noop\Moloni\Tests\Fixtures\FakeLedger;
 use Noop\Moloni\Tests\Fixtures\On\FakeOn;
 use Noop\Moloni\Tests\Fixtures\Order;
+use Psr\Http\Message\RequestInterface;
 
 use function Pest\Laravel\travel;
 use function Pest\Laravel\travelTo;
@@ -448,4 +450,32 @@ it('announces a document adopted after a lost answer', function () {
     Moloni::reconcile(Moloni::invoice(opAsk()));
 
     Event::assertDispatchedTimes(DocumentIssued::class, 1);
+});
+
+it('fails, never leaving unconfirmed, a credit note worth nothing', function () {
+    $invoice = Moloni::invoice(opAsk([new InvoiceLine('Service', 1, '10', 23), new InvoiceLine('Gift', 1, '0', 23)]));
+
+    $credit = Moloni::creditNote($invoice, [new CreditLine(1, 1)]);
+
+    expect($credit->status)->toBe(DocumentStatus::Failed)
+        ->and(opLedger()->inserts)->toBe(1);
+});
+
+it('flags a credit note that took another amount off the debt than was counted', function () {
+    $invoice = Moloni::invoice(opAsk());
+    $receipt = Moloni::receipt(opAsk(), [[$invoice, 12000]], new PaymentData('card', now(), 12000));
+    // The receipt is nullified between the last check and the insert.
+    Http::globalRequestMiddleware(function (RequestInterface $request) use ($receipt) {
+        if (str_contains((string) $request->getBody(), 'creditNoteCreate')) {
+            opLedger()->documents[(int) $receipt->document_id]['cancelled'] = true;
+        }
+
+        return $request;
+    });
+
+    $credit = Moloni::creditNote($invoice);
+
+    expect($credit->status)->toBe(DocumentStatus::Issued)
+        ->and($credit->error_type)->toBe(IssueDocument::TOTAL_MISMATCH)
+        ->and($credit->error_message)->toContain('123.00', '3.00');
 });
