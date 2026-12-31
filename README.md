@@ -105,7 +105,7 @@ Em **Moloni settings** (página do plugin Filament) escolhe-se, com listas lidas
 - o imposto do Moloni a usar para cada taxa de IVA (opcional: sem isto o pacote procura o único imposto de IVA dessa taxa na zona fiscal);
 - os motivos de isenção de IVA e o que fazer quando o VIES não responde.
 
-As listas vêm do Moloni e ficam em cache durante um dia. O botão **Refresh lists** (Atualizar listas) apaga essa cache e volta a ler tudo. Depois de escolher a empresa e gravar, passam a aparecer as listas que dependem dela.
+As listas vêm do Moloni e ficam em cache durante um dia, impostos incluídos: depois de mudar a taxa de um imposto no Moloni ON, atualize-as, ou os documentos continuam a usar a taxa antiga até a cache expirar. O botão **Refresh lists** (Atualizar listas) apaga essa cache e volta a ler tudo. Depois de escolher a empresa e gravar, passam a aparecer as listas que dependem dela.
 
 **O que a gravação verifica.** Ao gravar, o ecrã guarda as definições e corre a verificação de prontidão (cerca de dez pedidos ao Moloni). Cada problema aparece numa notificação vermelha persistente; sem problemas aparece "The Moloni settings are valid.". Verifica-se que o login funciona, que a empresa existe e é acessível, que cada id configurado (séries, métodos, datas de vencimento, categoria, unidade, impostos, produto) existe no Moloni, que os valores estão bem formados, que a zona fiscal tem impostos e que os códigos de isenção existem. Exige ainda o mínimo para emitir: série de fatura e de fatura-recibo, pelo menos um método de pagamento e uma data de vencimento de 0 dias. Os outros tipos (pró-forma, recibo, nota de crédito) não são exigidos aqui: pedir um documento sem série configurada falha com um erro de validação.
 
@@ -160,6 +160,8 @@ $catalog->measurementUnits();    // unit_id
 $catalog->taxes();               // tax_id
 ```
 
+**Uma série por aplicação.** Nunca partilhe uma série entre aplicações ou ambientes (produção, testes, desenvolvimento), em nenhuma das plataformas: o pacote reconhece um documento perdido pela referência dentro da série, e duas aplicações podem usar a mesma referência.
+
 ## Moloni ON
 
 O Moloni tem duas plataformas, com contas, empresas e APIs separadas: a clássica (moloni.pt) e o Moloni ON (molonion.pt). Cada instalação usa **uma**; a predefinição é a clássica e nada muda para quem não mexer em `MOLONI_PLATFORM`. A API pública do pacote é a mesma nas duas.
@@ -186,6 +188,7 @@ O que é diferente no Moloni ON:
 - **Nota de crédito e dívida.** O Moloni ON abate a nota ao que a fatura deve no momento em que a recebe. Se esse valor não for o que o pacote contou ao pedi-la (por exemplo, um recibo ainda por emitir), o job tenta mais tarde; esgotadas as tentativas, a nota falha sem nada emitido e pede-se outra.
 - **Clientes.** Procura-se o NIF com e sem o prefixo `PT`. Um consumidor final é gravado sem NIF e só se encontra pelo número de cliente. O cliente genérico (sem nome nem morada) é criado pelo pacote com o número `CONSUMIDOR-FINAL`.
 - **Adotar.** Funciona como na plataforma clássica. Um documento feito no ecrã do Moloni ON noutro modo de cálculo é adotado, mas não aceita notas de crédito pelo pacote.
+- **Maiúsculas no número de cliente.** O Moloni ON não distingue `aBc` de `AbC`. As chaves dos clientes (`CustomerData::$key`) têm de diferir em mais do que isso: o segundo cliente é recusado (`Validation`), nunca juntado ao primeiro.
 - **Listas.** `MoloniCatalog` é da plataforma clássica. Os ids do Moloni ON leem-se no ecrã de definições ou com `app(\Noop\Moloni\Contracts\Platform::class)->catalogOptions(\Noop\Moloni\Enums\CatalogList::DocumentSets)`, que funciona nas duas.
 
 ## Implementar `Invoiceable`
