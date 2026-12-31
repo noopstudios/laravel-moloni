@@ -2,9 +2,32 @@
 
 All notable changes to this package are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-## Unreleased
+## 0.3.0 - 2026-12-31
 
-**Run `php artisan migrate` before starting the new code or its workers**, on either platform: the code reads and writes the new column `invoice_documents.platform`. Existing documents become `classic`.
+Adds Moloni ON. An installation on classic Moloni that uses the package through its public API needs no code change: update, migrate and restart the workers.
+
+### Upgrading from 0.2
+
+1. Require the new version, which `^0.2` does not allow: `composer require noopstudios/laravel-moloni:^0.3 -W`. A project with laravel-commerce must update it at the same time, to a version that allows `^0.3`.
+2. Run `php artisan migrate` **before** the new code serves requests or its workers start. It adds `invoice_documents.platform` (`classic` for every existing document) and widens the unique index with it. 0.2 also works on the migrated table, so going back to 0.2 does not need the migration rolled back.
+3. Rebuild the configuration cache if you use it (`php artisan config:cache`) and restart the workers (`php artisan queue:restart`). The new code runs the jobs that 0.2 left in the queue.
+4. Run `php artisan moloni:check`.
+
+There is nothing to change in `.env`, in the settings or in a published `config/moloni.php`: the new keys have defaults and only matter for Moloni ON.
+
+If the new code runs before the migration, it issues nothing: requesting a document throws a `QueryException`, and a queued job does not send its document.
+
+### Breaking changes
+
+No public method, data class, enum case, event, setting or configuration key was removed or renamed. These cases behave differently on classic too; check the ones that apply to your project:
+
+| If your project… | Then |
+|---|---|
+| takes a `failed` reissue to mean that nothing was issued | The reissue of a lost document that cannot be looked for is now `unknown`, not `failed`. Handle it as any other `unknown` document: `Moloni::reconcile()`. |
+| reissues an `unknown` document after its company, document set or `invoiceReference()` changed | `Moloni::reissue()` now throws a `MoloniException` (`Validation`). Reconcile the lost document first, with the settings it was requested with. |
+| shares a document set with another application, or repeats references | A lost document of a final consumer is only recognised by that customer's own number, and otherwise stays `unknown`. Another customer's document could be taken for it before. |
+| builds `Moloni`, `SettingsCheck`, `AdoptDocument` or `ReconcileDocument` with `new`, or extends one with its own constructor | Their constructors changed. Resolve them from the container. |
+| extends `DownloadDocumentPdfController` | `__invoke()` now returns `RedirectResponse` or `Response`. On classic it still redirects. |
 
 ### Added
 
@@ -12,16 +35,24 @@ All notable changes to this package are documented here. The format follows [Kee
 - `invoice_documents.platform`: a document belongs to the platform it was requested on, and every operation on a document of another one is refused.
 - `Noop\Moloni\Contracts\Platform`: what a Moloni platform does for the package. `catalogOptions(CatalogList $list)` gives the lists of either platform for a settings screen.
 - `Moloni::referenceFor(Invoiceable $invoiceable): string`: the exact reference the package sends for an invoiceable.
-- With Moloni ON, a lost document that is not found is only sent again 5 minutes after the lost request; the job waits in the queue. Nothing changes on classic.
+- With Moloni ON, a lost document that is not found is only sent again 5 minutes after the lost request; the job waits in the queue. Classic does not wait, as before.
 
 ### Changed
 
-- `InvoiceData` and `InvoiceLine` totals follow the configured platform's VAT rounding (unchanged on classic).
-- The reissue of a lost document that cannot be looked for (Moloni refuses or does not answer, or the configured company or platform changed) becomes `unknown`, no longer `failed`, on either platform: failing it let another request issue the same invoice again. Reconcile it.
-- `Moloni::reissue()` refuses an unknown document whose company, document set or reference is not the one a new document would have, on either platform: the lost one was only looked for by the new ones, so the lost one could be issued twice. Reconcile it first.
-- A lost document of a final consumer is only taken for one found in Moloni with that customer's own number, on either platform; on classic any final consumer's document with the same reference, series and total was taken before. Otherwise it stays `unknown`.
+On either platform:
+
+- The reissue of a lost document that cannot be looked for (Moloni refuses or does not answer, or the configured company or platform changed) becomes `unknown`, no longer `failed`: failing it let another request issue the same invoice again.
+- `Moloni::reissue()` refuses an unknown document whose company, document set or reference is not the one a new document would have: only the new ones were looked for, so the lost one could be issued twice.
 - `InvoiceDocument::openForVat()` only returns documents of the configured platform.
-- With Moloni ON, `Moloni::pdfLink()` throws, as there are no links, and `DownloadPdfAction` serves the PDF through the application.
+
+Only with Moloni ON:
+
+- `InvoiceData` and `InvoiceLine` totals follow its VAT rounding, which can differ by a cent. On classic they are the same as in 0.2.
+- `Moloni::pdfLink()` throws, as there are no links, and `DownloadPdfAction` serves the PDF through the application.
+
+### Fixed
+
+- Recovering a lost document of a final consumer could take another final consumer's document with the same reference, document set and total. It must now have that customer's own number.
 
 ## 0.2.1 - 2026-12-05
 

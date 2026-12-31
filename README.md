@@ -59,6 +59,19 @@ php artisan vendor:publish --tag=moloni-config
 
 Depois, adicione as credenciais ao `.env` e configure a empresa: no ecrã de definições do plugin Filament, se o usar, ou em código (ver [Definições e `moloni:check`](#definições-e-molonicheck)).
 
+### Atualizar
+
+O [CHANGELOG](CHANGELOG.md) diz, em cada versão, o que muda, o que pode exigir alterações no projeto e os passos. Da `0.2` para a `0.3`, quem usa o Moloni clássico pela API pública do pacote não precisa de mudar código:
+
+```bash
+composer require noopstudios/laravel-moloni:^0.3 -W
+php artisan migrate
+php artisan queue:restart
+php artisan moloni:check
+```
+
+Corra a migração **antes** de o código novo receber pedidos ou de os workers arrancarem. Se usa a cache de configuração, refaça-a (`php artisan config:cache`). Se o projeto usa o `laravel-commerce`, atualize os dois ao mesmo tempo.
+
 ## Variáveis `.env`
 
 As credenciais e as opções são lidas por `config/moloni.php`.
@@ -173,8 +186,6 @@ MOLONI_PREFIX=ABC
 ```
 
 > **Ainda não provado com uma empresa portuguesa.** O pacote foi testado contra a API real do Moloni ON, mas numa empresa de testes que não é portuguesa e não comunica com a AT. Antes de o usar em produção, confirme com uma empresa portuguesa: séries comunicadas à AT e ATCUD, a validação dos motivos de isenção e dos NIF, se o motivo de anulação é obrigatório e tem formato próprio, e que dia fica impresso num documento emitido perto da meia-noite.
-
-**Atualizar uma instalação que já existe.** Corra `php artisan migrate` **antes** de arrancar o código novo e os workers, mesmo que continue na plataforma clássica: a migração acrescenta a `invoice_documents` a coluna `platform`, que o código novo lê e escreve. Os documentos existentes ficam como `classic`.
 
 **Mudar de plataforma.** Mude com a fila vazia e sem documentos por confirmar. As definições guardam os ids da plataforma configurada: volte a escolher a empresa, as séries e o resto, e confirme com `php artisan moloni:check`. Os documentos da outra plataforma ficam na base de dados, mas o pacote recusa agir sobre eles (recibos, notas de crédito, anulação, PDF, reconciliação) até voltar a essa plataforma.
 
