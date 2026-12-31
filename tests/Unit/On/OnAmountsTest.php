@@ -36,6 +36,10 @@ it('takes the tax from the rounded total, not from the rounded tax', function ()
         ->and(OnAmounts::line(1, '0.014', 23))->toEqual(new OnAmounts(1, 1));
 });
 
+it('rounds an exact half of a cent up, as Moloni ON does', function (string $price, float $rate, int $total) {
+    expect(OnAmounts::line(1, $price, $rate)->totalCents())->toBe($total);
+})->with([['0.50', 23, 62], ['1.50', 23, 185], ['4.50', 23, 554], ['0.25', 6, 27], ['8.50', 13, 961], ['1000.50', 23, 123062]]);
+
 it('charges an exempt line its base only', function () {
     expect(OnAmounts::line(3, '9.99', 0))->toEqual(new OnAmounts(2997, 0))
         ->and(OnAmounts::sum([]))->toEqual(new OnAmounts(0, 0));
