@@ -611,6 +611,9 @@ it('leaves a credit note whose insert response was lost unknown, then adopts it 
             moloniDocumentRow(['document_id' => 9600, 'document_type_id' => 1, 'document_set_id' => 44, 'our_reference' => '#ORDER-1/NC1', 'net_value' => 12.3]),
             moloniDocumentRow(['document_id' => 9601, 'document_type_id' => 3, 'document_set_id' => 44, 'document_set_name' => 'NC', 'number' => 4, 'our_reference' => '#ORDER-1/NC1', 'net_value' => 12.3]),
         ]),
+        '*/documents/getOne/*' => fn (Request $request) => Http::response((int) $request['document_id'] === 9601
+            ? moloniDocumentRow(['document_id' => 9601, 'document_type_id' => 3, 'associated_documents' => [['associated_id' => 8001, 'value' => 12.3]]])
+            : cnOriginRow()),
     ]);
     $origin = cnOrigin();
 
@@ -628,6 +631,39 @@ it('leaves a credit note whose insert response was lost unknown, then adopts it 
         ->and($credit->document_number)->toBe('NC/4')
         ->and(moloniRequests('creditNotes/insert'))->toHaveCount(1);
     Http::assertSent(fn (Request $request) => str_contains($request->url(), '/documents/getAll/') && $request['our_reference'] === '#ORDER-1/NC1');
+});
+
+it('does not take a credit note whose credited document is not certainly the expected one', function (mixed $associated) {
+    cnFake(12.3, [
+        '*/documents/getAll/*' => [moloniDocumentRow(['document_id' => 9601, 'document_type_id' => 3, 'document_set_id' => 44, 'our_reference' => '#ORDER-1/NC1', 'net_value' => 12.3])],
+        '*/documents/getOne/*' => moloniDocumentRow(['document_id' => 9601, 'document_type_id' => 3, 'associated_documents' => $associated]),
+    ]);
+    $credit = cnPending(cnOrigin(), [new CreditLine(0, 1)]);
+
+    runIssueJob($credit);
+
+    expect($credit->fresh()?->status)->toBe(DocumentStatus::Unknown)
+        ->and($credit->fresh()?->error_type)->toBe('ambiguous_reconciliation')
+        ->and($credit->fresh()?->document_id)->toBeNull()
+        ->and(moloniRequests('creditNotes/insert'))->toHaveCount(0);
+})->with([
+    'missing' => [null],
+    'none' => [[]],
+    'unreadable' => [[['value' => 12.3]]],
+    'another' => [[['associated_id' => 8002, 'value' => 12.3]]],
+    'one more' => [[['associated_id' => 8001, 'value' => 12.3], ['associated_id' => 8002, 'value' => 0]]],
+]);
+
+it('takes a credit note associated with its document for nothing', function () {
+    cnFake(12.3, [
+        '*/documents/getAll/*' => [moloniDocumentRow(['document_id' => 9601, 'document_type_id' => 3, 'document_set_id' => 44, 'our_reference' => '#ORDER-1/NC1', 'net_value' => 12.3])],
+        '*/documents/getOne/*' => moloniDocumentRow(['document_id' => 9601, 'document_type_id' => 3, 'associated_documents' => [['associated_id' => 8001, 'value' => 0]]]),
+    ]);
+    $credit = cnPending(cnOrigin(), [new CreditLine(0, 1)]);
+
+    runIssueJob($credit);
+
+    expect($credit->fresh()?->document_id)->toBe(9601);
 });
 
 it('blocks a credit note whose type in Moloni cannot be read', function () {

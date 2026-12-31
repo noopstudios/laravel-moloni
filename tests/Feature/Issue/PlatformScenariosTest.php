@@ -504,3 +504,21 @@ it('tells the reference it sends', function (string $platform) {
         ->and($document->reference)->toBe(Moloni::referenceFor($order))
         ->and($ledger->documents[(int) $document->document_id]['reference'])->toBe(Moloni::referenceFor($order));
 })->with(FakeLedger::platforms());
+
+it('takes a credit note only when it credits the expected document', function (string $platform, bool $same) {
+    $ledger = FakeLedger::open($platform);
+    $invoice = Moloni::invoice(psOrder());
+    $other = Moloni::invoice(psOrder());
+    $ledger->loseNextAnswer();
+    $credit = Moloni::creditNote($invoice);
+
+    if (! $same) {
+        $ledger->documents[7003]['settles'] = [(int) $other->document_id => ['value' => 12300, 'applied' => 12300]];
+    }
+
+    Moloni::reconcile($credit);
+
+    expect($credit->refresh()->status)->toBe($same ? DocumentStatus::Issued : DocumentStatus::Unknown)
+        ->and($credit->document_id)->toBe($same ? 7003 : null)
+        ->and($ledger->inserts)->toBe(3);
+})->with(FakeLedger::platforms())->with(['its own' => [true], 'of another invoice' => [false]]);
