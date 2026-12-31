@@ -4,6 +4,7 @@ namespace Noop\Moloni\Contracts;
 
 use Carbon\CarbonImmutable;
 use Closure;
+use Noop\Moloni\Data\AdoptableDocument;
 use Noop\Moloni\Data\Reconciliation;
 use Noop\Moloni\Data\RemoteDocument;
 use Noop\Moloni\Enums\DocumentType;
@@ -74,6 +75,15 @@ interface Platform
      * @throws MoloniException When the platform has no such document (Validation) or cannot be read.
      */
     public function document(DocumentType $type, int $documentId): RemoteDocument;
+
+    /**
+     * A document issued outside the package, to adopt it. Refuses (Validation) one of another type
+     * or company, a draft or a cancelled one, and a receipt or credit note whose associations
+     * cannot be read (a receipt settles at least one document, a credit note exactly one).
+     *
+     * @throws MoloniException
+     */
+    public function adoptable(DocumentType $type, int $documentId, int $companyId): AdoptableDocument;
 
     /**
      * Cancels a document, with the reason.

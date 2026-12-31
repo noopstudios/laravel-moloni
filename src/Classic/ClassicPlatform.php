@@ -5,6 +5,7 @@ namespace Noop\Moloni\Classic;
 use Carbon\CarbonImmutable;
 use Closure;
 use Noop\Moloni\Contracts\Platform;
+use Noop\Moloni\Data\AdoptableDocument;
 use Noop\Moloni\Data\Reconciliation;
 use Noop\Moloni\Data\RemoteDocument;
 use Noop\Moloni\Enums\DocumentType;
@@ -48,6 +49,11 @@ class ClassicPlatform implements Platform
             totalCents: MoloniClient::cents($row['net_value'] ?? null),
             cancelled: is_numeric($status) && (int) $status === 2,
         );
+    }
+
+    public function adoptable(DocumentType $type, int $documentId, int $companyId): AdoptableDocument
+    {
+        return app(AdoptionReader::class)->read($type, $documentId, $companyId);
     }
 
     public function cancel(DocumentType $type, int $documentId, string $reason): void
