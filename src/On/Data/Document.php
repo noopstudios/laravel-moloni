@@ -26,4 +26,10 @@ final readonly class Document
         public array $origins,
         public array $dependants,
     ) {}
+
+    /** What it took off the debt of the documents it settles, credits or converts. */
+    public function appliedCents(): int
+    {
+        return array_sum(array_map(fn (DocumentRelation $origin) => $origin->appliedCents, $this->origins));
+    }
 }

@@ -12,6 +12,7 @@ final readonly class Reconciliation
         public ?int $documentId = null,
         public ?string $number = null,
         public ?string $inconclusive = null,
+        public ?int $appliedCents = null,
     ) {}
 
     public static function absent(): self
@@ -21,10 +22,11 @@ final readonly class Reconciliation
 
     /**
      * @param  string|null  $number  "{series}/{number}", e.g. "GR/8".
+     * @param  int|null  $appliedCents  See RemoteDocument.
      */
-    public static function found(int $documentId, ?string $number): self
+    public static function found(int $documentId, ?string $number, ?int $appliedCents = null): self
     {
-        return new self(documentId: $documentId, number: $number);
+        return new self(documentId: $documentId, number: $number, appliedCents: $appliedCents);
     }
 
     /**

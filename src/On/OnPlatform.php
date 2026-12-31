@@ -17,7 +17,6 @@ use Noop\Moloni\Enums\DocumentType;
 use Noop\Moloni\Enums\FailureType;
 use Noop\Moloni\Exceptions\MoloniException;
 use Noop\Moloni\Models\InvoiceDocument;
-use Noop\Moloni\On\Data\DocumentRelation;
 use Noop\Moloni\On\Data\ExemptionReason;
 use Noop\Moloni\On\Data\Tax;
 use Noop\Moloni\Support\Message;
@@ -111,7 +110,7 @@ class OnPlatform implements Platform
         if ($type === DocumentType::CreditNote) {
             $document = $client->document($type, $documentId);
             $header = $document->header;
-            $applied = array_sum(array_map(fn (DocumentRelation $origin) => $origin->appliedCents, $document->origins));
+            $applied = $document->appliedCents();
         } else {
             $header = $client->header($type, $documentId);
         }

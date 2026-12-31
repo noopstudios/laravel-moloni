@@ -8,7 +8,9 @@ use Noop\Moloni\Enums\DocumentStatus;
 use Noop\Moloni\Enums\DocumentType;
 use Noop\Moloni\Events\DocumentFailed;
 use Noop\Moloni\Events\DocumentIssued;
+use Noop\Moloni\Jobs\IssueDocument;
 use Noop\Moloni\Models\InvoiceDocument;
+use Noop\Moloni\Support\Message;
 
 /**
  * Looks in Moloni for the document before every insert, so a document whose earlier insert was
@@ -49,7 +51,7 @@ class ReconcileDocument
             return false;
         }
 
-        $this->adopt($document, $result->documentId, $result->number);
+        $this->adopt($document, $result->documentId, $result->number, $result->appliedCents);
 
         return true;
     }
@@ -69,7 +71,25 @@ class ReconcileDocument
         }
 
         $uncertain = in_array($document->status, [DocumentStatus::Issuing, DocumentStatus::Unknown], true) ? $document->insert_sent_at : null;
-        $reissued = InvoiceDocument::query()
+        $reissued = $this->lostPredecessor($document)?->insert_sent_at;
+        $sentAt = collect([$uncertain, $reissued])->filter()->max();
+
+        return $sentAt === null ? 0 : max(0, (int) ceil(now()->diffInSeconds($sentAt->copy()->addSeconds($window), absolute: false)));
+    }
+
+    /**
+     * Whether a document this one reissues may be in Moloni: its insert was sent and its outcome was
+     * never known. Giving up on this one before a lookup answers must then leave it Unknown, never
+     * Failed, which would let another request issue the same invoice again.
+     */
+    public function mayExistAsPredecessor(InvoiceDocument $document): bool
+    {
+        return $this->lostPredecessor($document) !== null;
+    }
+
+    private function lostPredecessor(InvoiceDocument $document): ?InvoiceDocument
+    {
+        return InvoiceDocument::query()
             ->where('platform', $document->platform)
             ->where('company_id', $document->company_id)
             ->where('type', $document->type)
@@ -79,21 +99,37 @@ class ReconcileDocument
             ->whereKeyNot($document->getKey())
             ->whereNotNull('insert_sent_at')
             ->orderByDesc('insert_sent_at')
-            ->first()?->insert_sent_at;
-        $sentAt = collect([$uncertain, $reissued])->filter()->max();
-
-        return $sentAt === null ? 0 : max(0, (int) ceil(now()->diffInSeconds($sentAt->copy()->addSeconds($window), absolute: false)));
+            ->first();
     }
 
-    private function adopt(InvoiceDocument $document, int $documentId, ?string $documentNumber): void
+    /**
+     * What a credit note took off the debt of the document it credits, when that is not what was
+     * counted for it: the message to flag it with. Null when it is, or the platform does not say.
+     */
+    public static function appliedMismatch(InvoiceDocument $document, ?int $appliedCents): ?string
     {
+        $expected = data_get($document->payload, 'credit.applied_cents');
+
+        if ($appliedCents === null || $appliedCents === $expected) {
+            return null;
+        }
+
+        return Message::get('Moloni took :moloni off the debt of the credited document instead of :expected.', [
+            'moloni' => number_format($appliedCents / 100, 2, '.', ''),
+            'expected' => is_int($expected) ? number_format($expected / 100, 2, '.', '') : '?',
+        ]);
+    }
+
+    private function adopt(InvoiceDocument $document, int $documentId, ?string $documentNumber, ?int $appliedCents): void
+    {
+        $mismatch = self::appliedMismatch($document, $appliedCents);
         $document->fill([
             'status' => DocumentStatus::Issued,
             'document_id' => $documentId,
             'document_number' => $documentNumber,
             'issued_at' => now(),
-            'error_type' => null,
-            'error_message' => null,
+            'error_type' => $mismatch === null ? null : IssueDocument::TOTAL_MISMATCH,
+            'error_message' => $mismatch,
         ])->save();
         Event::dispatch(new DocumentIssued($document));
     }

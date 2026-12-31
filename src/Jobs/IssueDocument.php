@@ -169,7 +169,7 @@ class IssueDocument implements ShouldBeUnique, ShouldQueue
     /**
      * Called by the queue when the job gives up (an exception on its last try, a timeout). It
      * skips a document another run holds. A Pending row with retries left stays for
-     * moloni:recover; an Issuing one may exist in Moloni, so it becomes Unknown, never Failed,
+     * moloni:recover (one without becomes what unsent() says); an Issuing one may exist in Moloni, so it becomes Unknown, never Failed,
      * unless its Moloni id is already saved: it exists, and moloni:recover finishes it by read-back.
      */
     public function failed(?Throwable $e): void
@@ -193,7 +193,7 @@ class IssueDocument implements ShouldBeUnique, ShouldQueue
             if ($document->status === DocumentStatus::Issuing && $document->document_id === null) {
                 $this->settle($document, DocumentStatus::Unknown, $errorType, $message);
             } elseif ($document->status === DocumentStatus::Pending && $document->attempts >= $this->tries) {
-                $this->settle($document, DocumentStatus::Failed, $errorType, $message);
+                $this->settle($document, $this->unsent($document), $errorType, $message);
             }
         } finally {
             $lock->release();
@@ -225,7 +225,7 @@ class IssueDocument implements ShouldBeUnique, ShouldQueue
             // As for another company, below.
             $this->settle(
                 $document,
-                $document->status === DocumentStatus::Pending ? DocumentStatus::Failed : DocumentStatus::Unknown,
+                $document->status === DocumentStatus::Pending ? $this->unsent($document) : DocumentStatus::Unknown,
                 self::PLATFORM_CHANGED,
                 Message::get('The document was requested on the Moloni platform :platform, which is no longer the configured platform.', ['platform' => $requestedOn]),
             );
@@ -238,7 +238,7 @@ class IssueDocument implements ShouldBeUnique, ShouldQueue
             // document requested for another one could be looked for in the wrong place and sent twice.
             $this->settle(
                 $document,
-                $document->status === DocumentStatus::Pending ? DocumentStatus::Failed : DocumentStatus::Unknown,
+                $document->status === DocumentStatus::Pending ? $this->unsent($document) : DocumentStatus::Unknown,
                 self::COMPANY_CHANGED,
                 Message::get('The document was requested for Moloni company :company, which is no longer the configured company.', ['company' => (string) $document->company_id]),
             );
@@ -418,13 +418,9 @@ class IssueDocument implements ShouldBeUnique, ShouldQueue
                     'moloni' => $total === null ? '?' : number_format($total / 100, 2, '.', ''),
                     'expected' => number_format($document->expected_total_cents / 100, 2, '.', ''),
                 ]);
-            } elseif ($remote->appliedCents !== null && $remote->appliedCents !== ($applied = data_get($document->payload, 'credit.applied_cents'))) {
+            } elseif (($errorMessage = ReconcileDocument::appliedMismatch($document, $remote->appliedCents)) !== null) {
                 // Something changed the debt between the last check and the insert: the balances differ.
                 $errorType = self::TOTAL_MISMATCH;
-                $errorMessage = Message::get('Moloni took :moloni off the debt of the credited document instead of :expected.', [
-                    'moloni' => number_format($remote->appliedCents / 100, 2, '.', ''),
-                    'expected' => is_int($applied) ? number_format($applied / 100, 2, '.', '') : '?',
-                ]);
             }
         } catch (Throwable $e) {
             $errorType = self::READBACK_FAILED;
@@ -450,7 +446,8 @@ class IssueDocument implements ShouldBeUnique, ShouldQueue
      * or product write, which the resolvers find on the next attempt) is retried with backoff
      * until the row's last attempt. Giving up fails the row when nothing of it can exist in
      * Moloni (it is Pending, or this run's reconciliation found nothing); otherwise it is left
-     * Unknown, keeping an ambiguous reconciliation's error when it already had one.
+     * Unknown, keeping an ambiguous reconciliation's error when it already had one. A Pending row
+     * that reissues a lost document is not proof: see unsent().
      */
     private function failBeforeInsert(InvoiceDocument $document, MoloniException $e, bool $absentInMoloni): void
     {
@@ -460,7 +457,7 @@ class IssueDocument implements ShouldBeUnique, ShouldQueue
             throw $e;
         }
 
-        $absent = $absentInMoloni || $document->status === DocumentStatus::Pending;
+        $absent = $absentInMoloni || ($document->status === DocumentStatus::Pending && $this->unsent($document) === DocumentStatus::Failed);
 
         if (! $absent && $document->status === DocumentStatus::Unknown && $document->error_type === ReconcileDocument::AMBIGUOUS) {
             // Still unresolved: what a person must check in Moloni stays on the row.
@@ -468,6 +465,16 @@ class IssueDocument implements ShouldBeUnique, ShouldQueue
         }
 
         $this->settle($document, $absent ? DocumentStatus::Failed : DocumentStatus::Unknown, $e->type->value, $this->message($e));
+    }
+
+    /**
+     * What a Pending row becomes when it is given up without a lookup that answered: Failed, as
+     * nothing of it was sent, unless the document it reissues may be in Moloni. That one is only
+     * found through this row, so it stays live, Unknown, until it is reconciled.
+     */
+    private function unsent(InvoiceDocument $document): DocumentStatus
+    {
+        return app(ReconcileDocument::class)->mayExistAsPredecessor($document) ? DocumentStatus::Unknown : DocumentStatus::Failed;
     }
 
     /**

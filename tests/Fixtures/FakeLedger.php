@@ -38,6 +38,9 @@ final class FakeLedger
     /** How many inserts were asked for, whatever became of them. */
     public int $inserts = 0;
 
+    /** While set, looking documents up by their reference is answered with this HTTP status. */
+    public ?int $lookupStatus = null;
+
     private ?string $nextLost = null;
 
     private bool $refusesNextDate = false;
@@ -334,6 +337,7 @@ final class FakeLedger
                 ),
                 fn (int|string $result) => is_int($result) ? ['valid' => 1, 'document_id' => $result] : ['valid' => 0, 'message' => [['code' => "1 {$result}", 'description' => "Refused: {$result}."]]],
             ),
+            $action === 'getAll' && $this->lookupStatus !== null => Http::response('', $this->lookupStatus),
             $action === 'getAll' && ($type !== null || $resource === 'documents') => array_values(array_map($this->classicRow(...), array_filter(
                 $this->documents,
                 fn (array $document) => ($type === null || $document['type'] === $type) && $document['reference'] === ($request['our_reference'] ?? null),
@@ -424,7 +428,7 @@ final class FakeLedger
     private function onAnswers(): array
     {
         $answers = [
-            'documents' => fn (array $variables) => FakeOn::pages(array_values(array_map($this->onRow(...), array_filter(
+            'documents' => fn (array $variables) => $this->lookupStatus !== null ? Http::response('', $this->lookupStatus) : FakeOn::pages(array_values(array_map($this->onRow(...), array_filter(
                 $this->documents,
                 fn (array $document) => mb_strtolower($document['reference']) === mb_strtolower($variables['reference']),
             ))))($variables),

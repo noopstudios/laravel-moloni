@@ -358,22 +358,88 @@ it('never acts on the documents of the other platform', function (string $platfo
         ->and(InvoiceDocument::query()->openForVat('509999999')->count())->toBe(0);
 })->with(FakeLedger::platforms());
 
-it('does not reissue a lost document once its document set or reference was changed', function (string $platform, bool $set) {
+it('does not reissue a lost document once its company, document set or reference was changed', function (string $platform, string $changed) {
     $ledger = FakeLedger::open($platform);
     $ledger->loseNextAnswer();
     $document = Moloni::invoice(psOrder());
 
-    if ($set) {
-        useMoloniSettings(['document_sets' => [...app(MoloniSettings::class)->document_sets, 'invoice' => 45]]);
-    } else {
-        Order::$referenceUsing = fn () => 'RENUMBERED';
-    }
+    match ($changed) {
+        'company' => useMoloniSettings(['company_id' => 6]),
+        'document set' => useMoloniSettings(['document_sets' => [...app(MoloniSettings::class)->document_sets, 'invoice' => 45]]),
+        'reference' => Order::$referenceUsing = fn () => 'RENUMBERED',
+        default => null,
+    };
 
-    expect(fn () => Moloni::reissue($document))->toThrow(MoloniException::class, 'Reconcile it before reissuing it')
+    expect(fn () => Moloni::reissue($document))->toThrow(MoloniException::class, 'before reissuing it')
         ->and($document->refresh()->status)->toBe(DocumentStatus::Unknown);
 
+    useMoloniSettings(['company_id' => 5]);
     Moloni::reconcile($document);
 
     expect($document->refresh()->status)->toBe(DocumentStatus::Issued)
         ->and($ledger->inserts)->toBe(1);
-})->with(FakeLedger::platforms())->with(['document set' => [true], 'reference' => [false]]);
+})->with(FakeLedger::platforms())->with(['company', 'document set', 'reference']);
+
+/** Runs the document's job until it gives up, as a worker does. */
+function psGiveUp(InvoiceDocument $document): InvoiceDocument
+{
+    for ($run = 1; $run <= 3; $run++) {
+        try {
+            runIssueJob($document);
+        } catch (MoloniException $e) {
+            if ($run === 3) {
+                (new IssueDocument($document))->failed($e);
+            }
+        }
+    }
+
+    return $document->refresh();
+}
+
+it('keeps the place of a lost document while its reissue cannot look for it', function (string $platform, int $status) {
+    $ledger = FakeLedger::open($platform);
+    $ledger->loseNextAnswer();
+    $order = psOrder();
+    $lost = Moloni::invoice($order);
+    Queue::fake();
+    $new = Moloni::reissue($lost);
+    $ledger->lookupStatus = $status;
+
+    expect(psGiveUp($new)->status)->toBe(DocumentStatus::Unknown);
+
+    // Another reference would not find the lost document: no second invoice may be asked for.
+    Order::$referenceUsing = fn () => 'RENUMBERED';
+    expect(Moloni::invoice($order)->is($new))->toBeTrue();
+
+    $ledger->lookupStatus = null;
+    travel(300)->seconds();
+    Moloni::reconcile($new);
+    psRun($new);
+
+    expect($new->status)->toBe(DocumentStatus::Issued)
+        ->and($new->document_id)->toBe($ledger->valid(DocumentType::Invoice)[0]['id'])
+        ->and($ledger->inserts)->toBe(1);
+})->with(FakeLedger::platforms())->with([401, 503]);
+
+it('keeps the place of a lost document when its reissue runs for another company', function (string $platform) {
+    $ledger = FakeLedger::open($platform);
+    $ledger->loseNextAnswer();
+    $lost = Moloni::invoice(psOrder());
+    Queue::fake();
+    $new = Moloni::reissue($lost);
+    useMoloniSettings(['company_id' => 6]);
+
+    runIssueJob($new);
+
+    expect($new->refresh()->status)->toBe(DocumentStatus::Unknown)
+        ->and($new->error_type)->toBe(IssueDocument::COMPANY_CHANGED);
+})->with(FakeLedger::platforms());
+
+it('still fails a document that was never sent when it cannot look for it', function (string $platform, int $status) {
+    $ledger = FakeLedger::open($platform);
+    Queue::fake();
+    $document = Moloni::invoice(psOrder());
+    $ledger->lookupStatus = $status;
+
+    expect(psGiveUp($document)->status)->toBe(DocumentStatus::Failed);
+})->with(FakeLedger::platforms())->with([401, 503]);
