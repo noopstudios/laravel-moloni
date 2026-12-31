@@ -229,7 +229,7 @@ class IssueDocument implements ShouldBeUnique, ShouldQueue
     ): void {
         if ($this->needsReadBack($document)) {
             // Issued, but its number and total were never read: only read, never insert.
-            $this->repairReadBack($document, $platform, $client, $settings);
+            $this->repairReadBack($document, $platform, $settings);
 
             return;
         }
@@ -265,7 +265,7 @@ class IssueDocument implements ShouldBeUnique, ShouldQueue
 
         if ($document->document_id !== null) {
             // Inserted, but the job stopped before finishing: never insert again.
-            $this->finish($document, $client);
+            $this->finish($document, $platform);
 
             return;
         }
@@ -336,7 +336,7 @@ class IssueDocument implements ShouldBeUnique, ShouldQueue
         $document->document_id = $documentId;
         $document->save();
 
-        $this->finish($document, $client);
+        $this->finish($document, $platform);
     }
 
     /**
@@ -356,7 +356,7 @@ class IssueDocument implements ShouldBeUnique, ShouldQueue
      * it is only skipped. After that the repair is abandoned: the row stays Issued with its Moloni id, and
      * moloni:recover no longer dispatches it.
      */
-    private function repairReadBack(InvoiceDocument $document, Platform $platform, MoloniClient $client, MoloniSettings $settings): void
+    private function repairReadBack(InvoiceDocument $document, Platform $platform, MoloniSettings $settings): void
     {
         $issuedAt = $document->issued_at ?? $document->created_at ?? now();
 
@@ -368,7 +368,7 @@ class IssueDocument implements ShouldBeUnique, ShouldQueue
         }
 
         if ($platform->key() === $document->platform && $settings->companyIdOrNull() === $document->company_id) {
-            $this->finish($document, $client, announce: false);
+            $this->finish($document, $platform, announce: false);
         }
     }
 
@@ -679,15 +679,15 @@ class IssueDocument implements ShouldBeUnique, ShouldQueue
      * Reads the inserted document back for its number and total. The document is issued whatever
      * the read-back says; a total that differs from the expected one is flagged.
      */
-    private function finish(InvoiceDocument $document, MoloniClient $client, bool $announce = true): void
+    private function finish(InvoiceDocument $document, Platform $platform, bool $announce = true): void
     {
         $errorType = null;
         $errorMessage = null;
 
         try {
-            $row = $client->document((int) $document->document_id);
-            $document->document_number = MoloniClient::documentNumber($row);
-            $total = MoloniClient::cents($row['net_value'] ?? null);
+            $remote = $platform->document($document->type, (int) $document->document_id);
+            $document->document_number = $remote->number;
+            $total = $remote->totalCents;
 
             if ($total !== $document->expected_total_cents) {
                 $errorType = self::TOTAL_MISMATCH;

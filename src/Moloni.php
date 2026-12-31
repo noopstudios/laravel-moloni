@@ -55,7 +55,6 @@ class Moloni
     public const TIMEZONE = 'Europe/Lisbon';
 
     public function __construct(
-        private readonly MoloniClient $client,
         private readonly RequestReceipt $receipts,
         private readonly RequestCreditNote $credits,
     ) {}
@@ -594,13 +593,13 @@ class Moloni
     protected function cancelInMoloni(InvoiceDocument $document, int $documentId, string $reason): void
     {
         try {
-            $this->client->cancel($documentId, $reason);
+            app(Platform::class)->cancel($document->type, $documentId, $reason);
         } catch (MoloniException $e) {
             if (! in_array($e->type, [FailureType::Validation, FailureType::Unknown], true)) {
                 throw $e;
             }
 
-            if ($this->cancelledInMoloni($documentId)) {
+            if ($this->cancelledInMoloni($document->type, $documentId)) {
                 return;
             }
 
@@ -736,17 +735,15 @@ class Moloni
     }
 
     /**
-     * Whether Moloni shows the document cancelled (status 2); false when it cannot be read.
+     * Whether Moloni shows the document cancelled; false when it cannot be read.
      */
-    private function cancelledInMoloni(int $documentId): bool
+    private function cancelledInMoloni(DocumentType $type, int $documentId): bool
     {
         try {
-            $status = $this->client->document($documentId)['status'] ?? null;
+            return app(Platform::class)->document($type, $documentId)->cancelled;
         } catch (Throwable) {
             return false;
         }
-
-        return is_numeric($status) && (int) $status === 2;
     }
 
     /**
@@ -821,16 +818,16 @@ class Moloni
      */
     public function pdfLink(InvoiceDocument $document): string
     {
-        return $this->client->pdfLink($this->pdfDocumentId($document));
+        return app(Platform::class)->pdfLink($document->type, $this->pdfDocumentId($document));
     }
 
     /**
-     * The bytes of the document's PDF, downloaded from Moloni every time (see MoloniClient::pdf()),
+     * The bytes of the document's PDF, downloaded from Moloni every time,
      * for an application that stores or sends the PDF itself.
      */
     public function pdfBytes(InvoiceDocument $document): string
     {
-        return $this->client->pdf($this->pdfDocumentId($document));
+        return app(Platform::class)->pdfBytes($document->type, $this->pdfDocumentId($document));
     }
 
     /**

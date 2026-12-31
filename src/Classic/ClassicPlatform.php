@@ -3,9 +3,12 @@
 namespace Noop\Moloni\Classic;
 
 use Noop\Moloni\Contracts\Platform;
+use Noop\Moloni\Data\RemoteDocument;
+use Noop\Moloni\Enums\DocumentType;
+use Noop\Moloni\MoloniClient;
 
 /**
- * Classic Moloni (api.moloni.pt).
+ * Classic Moloni (api.moloni.pt). It holds nothing: what it works with is resolved on each call.
  */
 class ClassicPlatform implements Platform
 {
@@ -14,5 +17,37 @@ class ClassicPlatform implements Platform
     public function key(): string
     {
         return self::KEY;
+    }
+
+    public function document(DocumentType $type, int $documentId): RemoteDocument
+    {
+        $row = $this->client()->document($documentId);
+        $status = $row['status'] ?? null;
+
+        return new RemoteDocument(
+            number: MoloniClient::documentNumber($row),
+            totalCents: MoloniClient::cents($row['net_value'] ?? null),
+            cancelled: is_numeric($status) && (int) $status === 2,
+        );
+    }
+
+    public function cancel(DocumentType $type, int $documentId, string $reason): void
+    {
+        $this->client()->cancel($documentId, $reason);
+    }
+
+    public function pdfLink(DocumentType $type, int $documentId): string
+    {
+        return $this->client()->pdfLink($documentId);
+    }
+
+    public function pdfBytes(DocumentType $type, int $documentId): string
+    {
+        return $this->client()->pdf($documentId);
+    }
+
+    private function client(): MoloniClient
+    {
+        return app(MoloniClient::class);
     }
 }
