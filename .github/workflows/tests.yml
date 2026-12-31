@@ -57,6 +57,9 @@ jobs:
 
       - run: vendor/bin/pint --test
 
+      # PHPStan's parallel workers would otherwise all prepare the new Testbench application at once, and fail at random.
+      - run: vendor/bin/testbench package:discover
+
       - run: vendor/bin/phpstan analyse --no-progress
 
       - run: vendor/bin/pest
