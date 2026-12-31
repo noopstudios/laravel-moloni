@@ -45,6 +45,8 @@ use Noop\Moloni\On\Data\ProductInput;
 use Noop\Moloni\On\Data\ReceiptInput;
 use Noop\Moloni\On\OnClient;
 use Noop\Moloni\On\OnConnector;
+use Noop\Moloni\On\OnCustomers;
+use Noop\Moloni\On\OnDocumentType;
 use Noop\Moloni\Settings\SettingsCheck;
 use Noop\Moloni\Tests\Fixtures\Order;
 use PHPUnit\Framework\Assert;
@@ -430,7 +432,7 @@ it('finds the document whose answer was lost, through the package', function (Do
     $lost = false;
     // Moloni applies the insert; the application sees a gateway error.
     Http::globalResponseMiddleware(function (ResponseInterface $response) use (&$lost, $type) {
-        $isInsert = str_contains((string) $response->getBody(), '"'.$type->value.'Create"');
+        $isInsert = str_contains((string) $response->getBody(), '"'.OnDocumentType::operation($type).'Create"');
         $response->getBody()->rewind();
 
         if ($lost || ! $isInsert) {
@@ -442,9 +444,11 @@ it('finds the document whose answer was lost, through the package', function (Do
         return new Response(502);
     });
 
-    $document = $invoice === null
-        ? Moloni::invoice(onSandboxOrder())
-        : Moloni::receipt(onSandboxOrder(), [[$invoice, 1000]], onSandboxPaid(1000));
+    $document = match (true) {
+        $invoice === null => Moloni::invoice(onSandboxOrder()),
+        $type === DocumentType::CreditNote => Moloni::creditNote($invoice, [new CreditLine(0, 5)]),
+        default => Moloni::receipt(onSandboxOrder(), [[$invoice, 1000]], onSandboxPaid(1000)),
+    };
     expect($document->status)->toBe(DocumentStatus::Unknown)
         ->and($document->document_id)->toBeNull();
 
@@ -452,8 +456,19 @@ it('finds the document whose answer was lost, through the package', function (Do
     $document->refresh();
 
     expect($document->status)->toBe(DocumentStatus::Issued)
+        ->and($document->error_type)->toBeNull()
         ->and(array_column(onSandbox()->findByReference($document->reference), 'id'))->toBe([$document->document_id]);
-})->with([DocumentType::Invoice, DocumentType::Receipt]);
+})->with([DocumentType::Invoice, DocumentType::Receipt, DocumentType::CreditNote]);
+
+it('refuses a final consumer whose number differs only in case from another one', function () {
+    onSandboxPackage();
+    $key = 'c'.now()->format('ymdHis');
+    $customer = fn (string $key) => new CustomerData($key, null, 'Cliente de Teste', null, null, null, null);
+    $first = app(OnCustomers::class)->resolve($customer($key));
+
+    expect(app(OnCustomers::class)->resolve($customer($key))->id)->toBe($first->id)
+        ->and(catchMoloniException(fn () => app(OnCustomers::class)->resolve($customer(strtoupper($key))))->type)->toBe(FailureType::Validation);
+});
 
 it('adopts documents through the package and credits them', function () {
     onSandboxPackage();
