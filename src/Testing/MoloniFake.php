@@ -164,6 +164,7 @@ class MoloniFake extends Moloni
     public function pdfLink(InvoiceDocument $document): string
     {
         AdoptDocument::assertNotKnown($document);
+        $document->assertOnPlatform();
 
         return 'https://moloni.fake/documents/'.$document->document_id.'.pdf';
     }
@@ -171,6 +172,7 @@ class MoloniFake extends Moloni
     public function pdfBytes(InvoiceDocument $document): string
     {
         AdoptDocument::assertNotKnown($document);
+        $document->assertOnPlatform();
 
         return "%PDF-1.4\n% Moloni::fake() document {$document->document_id}\n%%EOF\n";
     }
@@ -193,10 +195,10 @@ class MoloniFake extends Moloni
             return;
         }
 
-        // Past any id adopted in the company: (company_id, document_id) is unique.
+        // Past any id adopted in the company: (platform, company_id, document_id) is unique.
         do {
             $this->lastDocumentId++;
-        } while (InvoiceDocument::query()->where('company_id', $document->company_id)->where('document_id', $this->lastDocumentId)->exists());
+        } while (InvoiceDocument::query()->where('platform', $document->platform)->where('company_id', $document->company_id)->where('document_id', $this->lastDocumentId)->exists());
 
         $customer = $document->payload['invoice']['customer']['key'] ?? null;
         $document->fill([

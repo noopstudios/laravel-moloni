@@ -12,9 +12,14 @@ use Illuminate\Database\Eloquent\Relations\MorphTo;
 use Illuminate\Database\Query\Builder as QueryBuilder;
 use Illuminate\Support\Carbon;
 use LogicException;
+use Noop\Moloni\Classic\ClassicPlatform;
+use Noop\Moloni\Contracts\Platform;
 use Noop\Moloni\Database\Factories\InvoiceDocumentFactory;
 use Noop\Moloni\Enums\DocumentStatus;
 use Noop\Moloni\Enums\DocumentType;
+use Noop\Moloni\Enums\FailureType;
+use Noop\Moloni\Exceptions\MoloniException;
+use Noop\Moloni\Support\Message;
 use Noop\Moloni\Support\Vat;
 
 /**
@@ -32,6 +37,7 @@ use Noop\Moloni\Support\Vat;
  * @property int $id
  * @property string|null $invoiceable_type
  * @property int|string|null $invoiceable_id
+ * @property string $platform The Moloni platform it was requested on (see Contracts\Platform::key()).
  * @property DocumentType $type
  * @property string $operation_key
  * @property string|null $active_key
@@ -66,6 +72,7 @@ class InvoiceDocument extends Model
     protected $fillable = [
         'invoiceable_type',
         'invoiceable_id',
+        'platform',
         'type',
         'operation_key',
         'status',
@@ -90,6 +97,7 @@ class InvoiceDocument extends Model
     ];
 
     protected $attributes = [
+        'platform' => ClassicPlatform::KEY,
         'currency' => 'EUR',
         'attempts' => 0,
     ];
@@ -173,6 +181,39 @@ class InvoiceDocument extends Model
     }
 
     /**
+     * The platform it was requested on, read from the database when this model was loaded without
+     * the column. It throws when the table has no such column yet: guessing could act on, or give up
+     * on, the wrong document.
+     */
+    public function recordedPlatform(): string
+    {
+        // Raw, as a missing attribute throws in a host that prevents accessing them.
+        $platform = $this->getAttributes()['platform'] ?? $this->fresh()?->getAttributes()['platform'] ?? null;
+
+        if (! is_string($platform)) {
+            throw new LogicException("The Moloni platform of document {$this->getKey()} cannot be read: run the migrations of laravel-moloni.");
+        }
+
+        return $platform;
+    }
+
+    /**
+     * Refuses (Validation) to act on a document of another Moloni platform than the configured one,
+     * where its id would name some other document, or none.
+     */
+    public function assertOnPlatform(): void
+    {
+        $platform = $this->recordedPlatform();
+
+        if ($platform !== app(Platform::class)->key()) {
+            throw new MoloniException(Message::get('The document :document belongs to another Moloni platform (:platform), so the package cannot act on it.', [
+                'document' => $this->document_number ?? $this->reference,
+                'platform' => $platform,
+            ]), FailureType::Validation);
+        }
+    }
+
+    /**
      * The documents this one settles, credits or converts.
      *
      * @return HasMany<InvoiceDocumentLink, $this>
@@ -244,7 +285,7 @@ class InvoiceDocument extends Model
     /**
      * For a host's import report: the Moloni ids of the documents Moloni showed acting on an adopted
      * document (receipts, credit notes, conversions), when it was adopted, that the package has no
-     * row of in the same company. A snapshot taken at adoption, as adoptionGapCents() is; empty for
+     * row of in the same platform and company. A snapshot taken at adoption, as adoptionGapCents() is; empty for
      * documents not adopted from Moloni. A plain read.
      *
      * @return list<int>
@@ -257,7 +298,7 @@ class InvoiceDocument extends Model
             return [];
         }
 
-        $known = self::query()->where('company_id', $this->company_id)->whereIn('document_id', $ids)->pluck('document_id')->all();
+        $known = self::query()->where('platform', $this->recordedPlatform())->where('company_id', $this->company_id)->whereIn('document_id', $ids)->pluck('document_id')->all();
 
         return array_values(array_diff(array_map(intval(...), $ids), $known));
     }

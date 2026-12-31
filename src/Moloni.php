@@ -16,6 +16,7 @@ use Noop\Moloni\Actions\AdoptDocument;
 use Noop\Moloni\Actions\RequestCreditNote;
 use Noop\Moloni\Actions\RequestReceipt;
 use Noop\Moloni\Contracts\Invoiceable;
+use Noop\Moloni\Contracts\Platform;
 use Noop\Moloni\Data\CreditLine;
 use Noop\Moloni\Data\InvoiceData;
 use Noop\Moloni\Data\KnownDocument;
@@ -54,7 +55,6 @@ class Moloni
     public const TIMEZONE = 'Europe/Lisbon';
 
     public function __construct(
-        private readonly MoloniClient $client,
         private readonly RequestReceipt $receipts,
         private readonly RequestCreditNote $credits,
     ) {}
@@ -370,6 +370,7 @@ class Moloni
      */
     private function resetForResend(InvoiceDocument $current): void
     {
+        $current->assertOnPlatform();
         $converts = $current->payload['converts'] ?? null;
 
         if (is_array($converts)) {
@@ -484,6 +485,7 @@ class Moloni
                     // The caller's copy may be stale: the status is checked on the locked row.
                     $current = InvoiceDocument::query()->whereKey($document->getKey())->lockForUpdate()->firstOrFail();
                     AdoptDocument::assertNotKnown($current);
+                    $current->assertOnPlatform();
 
                     if ($current->status !== DocumentStatus::Failed) {
                         throw new MoloniException(__('Only a failed document can be retried.'), FailureType::Validation);
@@ -516,6 +518,7 @@ class Moloni
             // The caller's copy may be stale: the status is checked on the stored row.
             $document->refresh();
             AdoptDocument::assertNotKnown($document);
+            $document->assertOnPlatform();
 
             if ($document->status !== DocumentStatus::Unknown) {
                 throw new MoloniException(__('Only a document awaiting confirmation can be reconciled.'), FailureType::Validation);
@@ -590,13 +593,13 @@ class Moloni
     protected function cancelInMoloni(InvoiceDocument $document, int $documentId, string $reason): void
     {
         try {
-            $this->client->cancel($documentId, $reason);
+            app(Platform::class)->cancel($document->type, $documentId, $reason);
         } catch (MoloniException $e) {
             if (! in_array($e->type, [FailureType::Validation, FailureType::Unknown], true)) {
                 throw $e;
             }
 
-            if ($this->cancelledInMoloni($documentId)) {
+            if ($this->cancelledInMoloni($document->type, $documentId)) {
                 return;
             }
 
@@ -648,6 +651,7 @@ class Moloni
                 $current = InvoiceDocument::query()->whereKey($document->getKey())->lockForUpdate()->firstOrFail();
                 $label = $current->document_number ?? $current->reference;
                 AdoptDocument::assertNotKnown($current);
+                $current->assertOnPlatform();
 
                 // A superseded document is still valid in Moloni when its reissue came after it got there.
                 if (! in_array($current->status, [DocumentStatus::Issued, DocumentStatus::Superseded], true) || $current->document_id === null) {
@@ -731,17 +735,15 @@ class Moloni
     }
 
     /**
-     * Whether Moloni shows the document cancelled (status 2); false when it cannot be read.
+     * Whether Moloni shows the document cancelled; false when it cannot be read.
      */
-    private function cancelledInMoloni(int $documentId): bool
+    private function cancelledInMoloni(DocumentType $type, int $documentId): bool
     {
         try {
-            $status = $this->client->document($documentId)['status'] ?? null;
+            return app(Platform::class)->document($type, $documentId)->cancelled;
         } catch (Throwable) {
             return false;
         }
-
-        return is_numeric($status) && (int) $status === 2;
     }
 
     /**
@@ -816,16 +818,16 @@ class Moloni
      */
     public function pdfLink(InvoiceDocument $document): string
     {
-        return $this->client->pdfLink($this->pdfDocumentId($document));
+        return app(Platform::class)->pdfLink($document->type, $this->pdfDocumentId($document));
     }
 
     /**
-     * The bytes of the document's PDF, downloaded from Moloni every time (see MoloniClient::pdf()),
+     * The bytes of the document's PDF, downloaded from Moloni every time,
      * for an application that stores or sends the PDF itself.
      */
     public function pdfBytes(InvoiceDocument $document): string
     {
-        return $this->client->pdf($this->pdfDocumentId($document));
+        return app(Platform::class)->pdfBytes($document->type, $this->pdfDocumentId($document));
     }
 
     /**
@@ -834,6 +836,7 @@ class Moloni
     private function pdfDocumentId(InvoiceDocument $document): int
     {
         AdoptDocument::assertNotKnown($document);
+        $document->assertOnPlatform();
 
         if ($document->status !== DocumentStatus::Issued || $document->document_id === null) {
             throw new MoloniException(__('The document :reference has not been issued in Moloni.', ['reference' => $document->reference]), FailureType::Validation);
@@ -924,6 +927,7 @@ class Moloni
 
         return [
             'status' => DocumentStatus::Pending,
+            'platform' => app(Platform::class)->key(),
             'company_id' => $companyId,
             'document_set_id' => $documentSetId,
             // Exactly what is sent to Moloni as our_reference, and searched for when reconciling.
@@ -972,6 +976,7 @@ class Moloni
     private function assertReissuable(InvoiceDocument $document): void
     {
         AdoptDocument::assertNotKnown($document);
+        $document->assertOnPlatform();
 
         if ($document->type === DocumentType::Proforma) {
             throw new MoloniException(__('A pro-forma cannot be reissued; request a new one with a new key instead.'), FailureType::Validation);
@@ -987,6 +992,8 @@ class Moloni
 
     private function assertConvertible(InvoiceDocument $proforma): void
     {
+        $proforma->assertOnPlatform();
+
         if ($proforma->type !== DocumentType::Proforma || $proforma->status !== DocumentStatus::Issued || $proforma->document_id === null) {
             throw new MoloniException(__('Only an issued pro-forma can be converted.'), FailureType::Validation);
         }
