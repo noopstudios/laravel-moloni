@@ -3,6 +3,8 @@
 namespace Noop\Moloni\Contracts;
 
 use Carbon\CarbonImmutable;
+use Closure;
+use Noop\Moloni\Data\Reconciliation;
 use Noop\Moloni\Data\RemoteDocument;
 use Noop\Moloni\Enums\DocumentType;
 use Noop\Moloni\Exceptions\MoloniException;
@@ -51,6 +53,20 @@ interface Platform
      * @throws MoloniException Transient only when nothing was sent.
      */
     public function insert(DocumentType $type, array $prepared): int;
+
+    /**
+     * Looks for a document whose earlier insert may have been applied, before it is sent (again).
+     * It only reads: the caller records the result.
+     *
+     * What cannot be read, or could be the document without being certainly it (another customer or
+     * total, more than one candidate), is inconclusive, never absent. A candidate recorded on
+     * another local row (e.g. the document a reissue superseded) is not this one.
+     *
+     * @param  Closure(int): bool  $recordedElsewhere  Whether a document id is recorded on another local row.
+     *
+     * @throws MoloniException When the platform cannot be read.
+     */
+    public function reconcile(InvoiceDocument $document, Closure $recordedElsewhere): Reconciliation;
 
     /**
      * Reads a document back after it was issued or cancelled.

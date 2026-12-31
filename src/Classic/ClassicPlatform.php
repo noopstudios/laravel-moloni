@@ -3,7 +3,9 @@
 namespace Noop\Moloni\Classic;
 
 use Carbon\CarbonImmutable;
+use Closure;
 use Noop\Moloni\Contracts\Platform;
+use Noop\Moloni\Data\Reconciliation;
 use Noop\Moloni\Data\RemoteDocument;
 use Noop\Moloni\Enums\DocumentType;
 use Noop\Moloni\Models\InvoiceDocument;
@@ -29,6 +31,11 @@ class ClassicPlatform implements Platform
     public function insert(DocumentType $type, array $prepared): int
     {
         return $this->client()->insert($type, $prepared);
+    }
+
+    public function reconcile(InvoiceDocument $document, Closure $recordedElsewhere): Reconciliation
+    {
+        return app(Reconciler::class)->reconcile($document, $recordedElsewhere);
     }
 
     public function document(DocumentType $type, int $documentId): RemoteDocument
