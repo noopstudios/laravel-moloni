@@ -479,3 +479,52 @@ it('flags a credit note that took another amount off the debt than was counted',
         ->and($credit->error_type)->toBe(IssueDocument::TOTAL_MISMATCH)
         ->and($credit->error_message)->toContain('123.00', '3.00');
 });
+
+it('never takes a customer whose number differs only in case for the same one', function () {
+    $first = Moloni::invoice(opAsk(customer: opCustomer(null, 'aBc', 'Ana', 'Porto')));
+
+    $second = Moloni::invoice(opAsk(customer: opCustomer(null, 'AbC', 'Rui', 'Faro')));
+
+    expect($first->status)->toBe(DocumentStatus::Issued)
+        ->and($second->status)->toBe(DocumentStatus::Failed)
+        ->and($second->error_message)->toContain('GR26-AbCF already belongs')
+        ->and(opLedger()->inserts)->toBe(1)
+        ->and(FakeOn::sent('customerUpdate'))->toBe([]);
+});
+
+it('does not update a customer found by VAT number whose number differs in case', function () {
+    opLedger()->customers[390] = ['id' => 390, 'number' => 'gr26-acme', 'name' => 'Old name', 'vat' => '509999999'];
+
+    expect(Moloni::invoice(opAsk())->customer_id)->toBe(390)
+        ->and(FakeOn::sent('customerUpdate'))->toBe([]);
+});
+
+it('flags a credit note found after a lost answer that took another amount off the debt', function (int $applied, ?string $error) {
+    $invoice = Moloni::invoice(opAsk());
+    opLedger()->loseNextAnswer();
+    $credit = Moloni::creditNote($invoice);
+    opLedger()->documents[7002]['settles'][7001]['applied'] = $applied;
+
+    Moloni::reconcile($credit);
+
+    expect($credit->refresh()->status)->toBe(DocumentStatus::Issued)
+        ->and($credit->error_type)->toBe($error);
+})->with([[12300, null], [300, IssueDocument::TOTAL_MISMATCH]]);
+
+it('takes a document without VAT number for its own only with its customer number', function (string $number, DocumentStatus $status) {
+    opLedger()->customers[390] = ['id' => 390, 'number' => $number, 'name' => 'Ana', 'vat' => null];
+    opLedger()->add(DocumentType::Invoice, '#ORDER-1', 12300, 390);
+
+    expect(Moloni::invoice(opAsk(customer: opCustomer(null)))->status)->toBe($status);
+})->with([['GR26-ACMEF', DocumentStatus::Issued], ['GR26-OTHERF', DocumentStatus::Unknown]]);
+
+it('reads the companies again for another API key', function () {
+    $platform = app(Platform::class);
+    opLedger()->onAnswer(['companies' => FakeOn::pages([['companyId' => 5, 'name' => 'First', 'vat' => null, 'countryId' => 1]])]);
+    expect($platform->catalogOptions(CatalogList::Companies))->toBe([5 => 'First']);
+
+    opLedger()->onAnswer(['companies' => FakeOn::pages([['companyId' => 6, 'name' => 'Second', 'vat' => null, 'countryId' => 1]])]);
+    config(['moloni.on.api_key' => 'apik:78:other-secret']);
+
+    expect($platform->catalogOptions(CatalogList::Companies))->toBe([6 => 'Second']);
+});

@@ -4,6 +4,7 @@ namespace Noop\Moloni\On;
 
 use Closure;
 use Noop\Moloni\Actions\RequestReceipt;
+use Noop\Moloni\Data\InvoiceData;
 use Noop\Moloni\Data\Reconciliation;
 use Noop\Moloni\Enums\DocumentType;
 use Noop\Moloni\Models\InvoiceDocument;
@@ -44,7 +45,11 @@ class OnReconciler
         }
 
         if (count($candidates) === 1 && $this->isSame($document, $candidates[0])) {
-            return Reconciliation::found($candidates[0]->id, $candidates[0]->label());
+            $applied = $document->type === DocumentType::CreditNote
+                ? $this->client->document($document->type, $candidates[0]->id)->appliedCents()
+                : null;
+
+            return Reconciliation::found($candidates[0]->id, $candidates[0]->label(), $applied);
         }
 
         return Reconciliation::inconclusive(Message::get('Moloni already has :count document(s) with the reference :reference in this series that cannot be confirmed as this one; check them in Moloni.', [
@@ -67,10 +72,17 @@ class OnReconciler
             return Vat::normalize($header->vat) === $document->customer_vat;
         }
 
-        // Final consumers have no VAT number, so their own customer tells them apart when it is known.
-        return $document->customer_id !== null
-            ? $header->customerId === $document->customer_id
-            : Vat::isFinalConsumer($header->vat);
+        // Final consumers have no VAT number: their own customer tells them apart, by its id or, before
+        // it is known, by the number this one would get.
+        if ($document->customer_id !== null) {
+            return $header->customerId === $document->customer_id;
+        }
+
+        $invoice = $document->payload['invoice'] ?? null;
+
+        return Vat::isFinalConsumer($header->vat)
+            && is_array($invoice)
+            && $header->customerNumber === OnCustomers::numberOf(InvoiceData::fromArray($invoice)->customer);
     }
 
     private function settlesExactly(InvoiceDocument $receipt, int $documentId): bool

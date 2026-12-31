@@ -36,12 +36,12 @@ class OnCustomers
     {
         $vat = Vat::isFinalConsumer($customer->vat) ? null : Vat::normalize($customer->vat);
 
-        if ($vat === null && self::text($customer->name) === null && self::text($customer->address) === null && self::text($customer->email) === null) {
+        if (self::isGeneric($customer)) {
             return $this->resolved($this->find(null, self::GENERIC_NUMBER))
                 ?? $this->create(new CustomerInput(self::GENERIC_NUMBER, self::GENERIC_NAME, $this->catalog->countryId('PT'), $this->catalog->languageIdFor('PT')));
         }
 
-        $number = CustomerNumber::for($customer);
+        $number = self::numberOf($customer);
         $found = $this->find($vat, $number);
 
         if ($found === null) {
@@ -68,8 +68,25 @@ class OnCustomers
     }
 
     /**
+     * The number the package gives this customer in Moloni ON.
+     */
+    public static function numberOf(CustomerData $customer): string
+    {
+        return self::isGeneric($customer) ? self::GENERIC_NUMBER : CustomerNumber::for($customer);
+    }
+
+    private static function isGeneric(CustomerData $customer): bool
+    {
+        return Vat::isFinalConsumer($customer->vat)
+            && self::text($customer->name) === null
+            && self::text($customer->address) === null
+            && self::text($customer->email) === null;
+    }
+
+    /**
      * The customer with the VAT number, else the one with our number, which must then have that VAT
-     * number too (none, for a final consumer): documents would otherwise carry another one's.
+     * number too (none, for a final consumer): documents would otherwise carry another one's. Moloni
+     * ON ignores the case of a number, but keys that differ in it are two customers of the application.
      */
     private function find(?string $vat, string $number): ?Customer
     {
@@ -90,7 +107,7 @@ class OnCustomers
 
         $found = $this->pick($this->client->customersByNumber($number), $number);
 
-        if ($found !== null && ($vat === null ? ! Vat::isFinalConsumer($found->vat) : Vat::normalize($found->vat) !== $vat)) {
+        if ($found !== null && (! self::hasNumber($found, $number) || ($vat === null ? ! Vat::isFinalConsumer($found->vat) : Vat::normalize($found->vat) !== $vat))) {
             throw new MoloniException(Message::get('The customer number :number already belongs to a customer with a different tax number in Moloni. Change that customer\'s number in Moloni or use another customer key.', ['number' => $number]), FailureType::Validation);
         }
 
@@ -111,7 +128,7 @@ class OnCustomers
 
     private static function hasNumber(Customer $customer, string $number): bool
     {
-        return mb_strtolower($customer->number) === mb_strtolower($number);
+        return $customer->number === $number;
     }
 
     /**

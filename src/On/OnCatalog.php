@@ -33,7 +33,11 @@ class OnCatalog
     /** @return list<Company> */
     public function companies(): array
     {
-        return $this->remember('companies', Company::class, $this->client->companies(...));
+        // They are the companies the key opens, so another key has others. Only a hash of it is kept.
+        $key = config('moloni.on.api_key');
+        $hash = substr(hash('sha256', is_string($key) ? $key : ''), 0, 16);
+
+        return $this->remember("companies.{$hash}", Company::class, $this->client->companies(...));
     }
 
     /** @return list<CatalogItem> */
