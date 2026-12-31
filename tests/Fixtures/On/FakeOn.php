@@ -4,6 +4,7 @@ namespace Noop\Moloni\Tests\Fixtures\On;
 
 use Closure;
 use GuzzleHttp\Promise\PromiseInterface;
+use Illuminate\Http\Client\Factory;
 use Illuminate\Http\Client\Request;
 use Illuminate\Support\Facades\Http;
 use Noop\Moloni\On\OnClient;
@@ -18,8 +19,11 @@ final class FakeOn
 
     public const COMPANY = 9;
 
-    /** @var array<string, mixed> The latest answers: Http::fake() keeps every fake, and the first one wins. */
+    /** @var array<string, mixed> The latest answers. */
     private static array $operations = [];
+
+    /** The HTTP client already answering: Http::fake() keeps every fake and runs them all, so a second one would repeat each write. */
+    private static ?Factory $answering = null;
 
     /**
      * @param  array<string, mixed>  $operations  Operation => what `data.{operation}` holds, a full
@@ -31,6 +35,13 @@ final class FakeOn
         self::$operations = $operations;
         config(['moloni.on.api_key' => self::KEY]);
         Http::preventStrayRequests();
+        $http = app(Factory::class);
+
+        if (self::$answering === $http) {
+            return;
+        }
+
+        self::$answering = $http;
         Http::fake([OnConnector::URL => function (Request $request) {
             $operation = self::operation($request);
             $answer = self::$operations[$operation] ?? null;

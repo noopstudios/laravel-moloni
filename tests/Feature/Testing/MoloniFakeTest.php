@@ -10,6 +10,7 @@ use Noop\Moloni\Enums\FailureType;
 use Noop\Moloni\Events\DocumentFailed;
 use Noop\Moloni\Events\DocumentIssued;
 use Noop\Moloni\Events\DocumentVoided;
+use Noop\Moloni\Exceptions\MoloniException;
 use Noop\Moloni\Facades\Moloni;
 use Noop\Moloni\Jobs\IssueDocument;
 use Noop\Moloni\Models\InvoiceDocument;
@@ -195,4 +196,21 @@ it('never dispatches the issuing job', function () {
     Moloni::invoice(Order::create(['customer_vat' => '509999999']));
 
     Queue::assertNotPushed(IssueDocument::class);
+});
+
+it('fakes Moloni ON without its key', function () {
+    config(['moloni.platform' => 'on', 'moloni.on.api_key' => null]);
+    Moloni::fake();
+    $order = Order::create(['customer_vat' => '509999999']);
+
+    $invoice = Moloni::invoice($order);
+    $receipt = Moloni::receipt($order, [[$invoice, 5000]], new PaymentData('card', now(), 5000));
+    $credit = Moloni::creditNote($invoice);
+
+    expect($invoice->platform)->toBe('on')
+        ->and([$invoice->status, $receipt->status, $credit->status])->toBe(array_fill(0, 3, DocumentStatus::Issued))
+        ->and($invoice->outstandingCents())->toBe(0)
+        ->and(Moloni::pdfBytes($invoice))->toStartWith('%PDF-')
+        ->and(fn () => Moloni::pdfLink($invoice))->toThrow(MoloniException::class);
+    Http::assertNothingSent();
 });

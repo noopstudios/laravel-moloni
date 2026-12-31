@@ -11,6 +11,7 @@ use Illuminate\Support\Facades\Http;
 use Livewire\Livewire;
 use Noop\Moloni\Filament\Pages\ManageMoloniSettings;
 use Noop\Moloni\Settings\MoloniSettings;
+use Noop\Moloni\Tests\Fixtures\On\FakeOn;
 use Noop\Moloni\Tests\Fixtures\User;
 
 use function Pest\Laravel\actingAs;
@@ -155,4 +156,36 @@ it('saves the maps and reports valid settings', function () {
     expect($settings->payment_methods)->toBe(['card' => 21])
         ->and($settings->maturity_dates)->toBe([0 => 11])
         ->and($settings->tax_overrides)->toBe([23 => 82]);
+});
+
+it('fills the lists from Moloni ON, asking for a company first', function () {
+    config(['moloni.platform' => 'on']);
+    useMoloniSettings(['company_id' => null, 'document_sets' => [], 'exemption_reasons' => ['eu_business' => 'M40']]);
+    FakeOn::answers([
+        'companies' => FakeOn::pages([['companyId' => 9, 'name' => 'Acme ON', 'vat' => '509999999', 'countryId' => 1]]),
+        'documentSetsForDocument' => FakeOn::node([['documentSetId' => 61, 'name' => 'ON']]),
+        'paymentMethods' => FakeOn::pages([['paymentMethodId' => 62, 'name' => 'Card']]),
+        'maturityDates' => FakeOn::pages([['maturityDateId' => 63, 'name' => 'Now', 'days' => 0]]),
+        'taxes' => FakeOn::pages([]),
+        'measurementUnits' => FakeOn::pages([['measurementUnitId' => 64, 'name' => 'Unit']]),
+        'productCategories' => FakeOn::pages([['productCategoryId' => 65, 'name' => 'Services']]),
+        'fiscalZoneTaxSettings' => ['exemption' => ['reasons' => [['code' => 'M07', 'name' => 'Isento']]]],
+    ]);
+
+    Livewire::test(ManageMoloniSettings::class)
+        ->assertFormFieldExists('company_id', fn (Select $field) => $field->getOptions() === [9 => 'Acme ON'])
+        ->assertFormFieldIsDisabled('document_sets.invoice')
+        ->fillForm(['company_id' => 9])
+        ->call('save')
+        ->assertHasNoFormErrors();
+
+    $settings = app(MoloniSettings::class);
+    $settings->refresh();
+    expect($settings->company_id)->toBe(9)
+        // Nothing the page could not show was changed.
+        ->and($settings->exemption_reasons)->toBe(['eu_business' => 'M40']);
+
+    Livewire::test(ManageMoloniSettings::class)
+        ->assertFormFieldIsEnabled('document_sets.invoice')
+        ->assertFormFieldExists('document_sets.invoice', fn (Select $field) => $field->getOptions() === [61 => 'ON']);
 });

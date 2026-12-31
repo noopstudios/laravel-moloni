@@ -64,6 +64,16 @@ final class FakeLedger
         return $ledger;
     }
 
+    /**
+     * Answers some Moloni ON operations as given (see FakeOn::answers()).
+     *
+     * @param  array<string, mixed>  $answers
+     */
+    public function onAnswer(array $answers): void
+    {
+        FakeOn::answers([...$this->onAnswers(), ...$answers]);
+    }
+
     /** The next insert is applied, and its answer lost. */
     public function loseNextAnswer(): void
     {
@@ -422,7 +432,7 @@ final class FakeLedger
             ))))($variables),
             'customers' => fn (array $variables) => FakeOn::pages(array_values(array_map(
                 fn (array $customer) => ['customerId' => $customer['id'], 'number' => $customer['number'], 'name' => $customer['name'], 'vat' => $customer['vat'], 'countryId' => 1, 'languageId' => 1],
-                array_filter($this->customers, fn (array $customer) => in_array($variables['value'], [$customer['number'], $customer['vat']], true)),
+                array_filter($this->customers, fn (array $customer) => mb_strtolower($variables['value']) === mb_strtolower($customer['number']) || $variables['value'] === $customer['vat']),
             )))($variables),
             'customerCreate' => fn (array $variables) => FakeOn::node(['customerId' => $this->addCustomer($variables['data']['number'], $variables['data']['name'], $variables['data']['vat'] ?? null)['id']]),
             'countries' => FakeOn::pages([['countryId' => 1, 'iso3166_1' => 'PT', 'title' => 'Portugal', 'languageId' => 1]]),
