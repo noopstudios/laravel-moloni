@@ -2,16 +2,32 @@
 
 All notable changes to this package are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## 0.3.1 - 2026-12-31
+
+Fixes how lost documents are recovered, on both platforms. Update from 0.3.0 with `composer update noopstudios/laravel-moloni` and restart the workers (`php artisan queue:restart`). There is no migration and no breaking change: no public method, data class, enum case, event, setting or configuration key was removed or changed in an incompatible way. From 0.2, follow [Upgrading from 0.2](#upgrading-from-02) below.
+
+In doubt, the package now leaves a document `unknown` in cases where it adopted one before, and `Moloni::reissue()` refuses one more case; both are described below.
+
+### Fixed
+
+- A document found in Moloni is not adopted while a lost document of another invoiceable, with the same reference, document set and Moloni customer, could be its owner: it stays `unknown` until that one is reconciled. Customers without a tax number, name, address or email share Moloni's generic final consumer, so one order could take the invoice of another, which was then issued again. This only affects projects whose references repeat.
+- A lost credit note is only adopted when the one found in Moloni credits exactly the expected document. One of another invoice of the same customer, with the same reference, document set and total, could be taken for it.
+- An invoice or invoice-receipt found in Moloni by a request that did not know its Moloni customer yet, such as a reissue, records the customer of the document found. Receipts on it were refused before ("has no Moloni customer").
+- The reissue of a lost document for the same customer keeps the Moloni customer of the lost one to look for it. For a final consumer without a creation date it could stay `unknown` around New Year, as the year is part of the customer number.
+- `Moloni::reissue()` refuses (`Validation`) an `unknown` document whose Moloni id is already saved, which could be issued twice. `Moloni::reconcile()` it first: that only reads it from Moloni, and it becomes `issued`.
+- A document that was never sent no longer becomes `unknown`, or waits with Moloni ON, because of a lost document of another invoiceable with the same reference.
+
 ## 0.3.0 - 2026-12-31
 
 Adds Moloni ON. An installation on classic Moloni that uses the package through its public API needs no code change: update, migrate and restart the workers.
 
 ### Upgrading from 0.2
 
-1. Require the new version, which `^0.2` does not allow: `composer require noopstudios/laravel-moloni:^0.3 -W`. A project with laravel-commerce must update it at the same time, to a version that allows `^0.3`.
-2. Run `php artisan migrate` **before** the new code serves requests or its workers start. It adds `invoice_documents.platform` (`classic` for every existing document) and widens the unique index with it. 0.2 also works on the migrated table, so going back to 0.2 does not need the migration rolled back.
-3. Rebuild the configuration cache if you use it (`php artisan config:cache`) and restart the workers (`php artisan queue:restart`). The new code runs the jobs that 0.2 left in the queue.
-4. Run `php artisan moloni:check`.
+1. **Before updating**, still on 0.2, let the queue empty and reconcile every document in `unknown` (`Moloni::reconcile()`) with the company and document sets they were requested with; check in Moloni any that stays `unknown`, and do not reissue it. Never change the company or a document set and then reissue an `unknown` document: 0.2 accepts it, but only looks for the lost document in the new place, and a reissue left in the queue that way can issue the invoice a second time after the update.
+2. Require the new version, which `^0.2` does not allow: `composer require noopstudios/laravel-moloni:^0.3 -W`. A project with laravel-commerce must update it at the same time, to a version that allows `^0.3`.
+3. Run `php artisan migrate` **before** the new code serves requests or its workers start. It adds `invoice_documents.platform` (`classic` for every existing document) and widens the unique index with it. 0.2 also works on the migrated table, so going back to 0.2 does not need the migration rolled back, but it is only safe while there is no Moloni ON document: 0.2 ignores the platform, and could download or cancel the classic document that has the same id.
+4. Rebuild the configuration cache if you use it (`php artisan config:cache`) and restart the workers (`php artisan queue:restart`). The new code can run jobs that 0.2 left in the queue, but see step 1.
+5. Run `php artisan moloni:check`.
 
 There is nothing to change in `.env`, in the settings or in a published `config/moloni.php`: the new keys have defaults and only matter for Moloni ON.
 
@@ -25,8 +41,10 @@ No public method, data class, enum case, event, setting or configuration key was
 |---|---|
 | takes a `failed` reissue to mean that nothing was issued | The reissue of a lost document that cannot be looked for is now `unknown`, not `failed`. Handle it as any other `unknown` document: `Moloni::reconcile()`. |
 | reissues an `unknown` document after its company, document set or `invoiceReference()` changed | `Moloni::reissue()` now throws a `MoloniException` (`Validation`). Reconcile the lost document first, with the settings it was requested with. |
-| shares a document set with another application, or repeats references | A lost document of a final consumer is only recognised by that customer's own number, and otherwise stays `unknown`. Another customer's document could be taken for it before. |
+| shares a document set with another application, or repeats references | A lost document of a final consumer is only recognised by that customer's own number, and otherwise stays `unknown`. Another customer's document could be taken for it before. Customers without any data share Moloni's generic customer, so they are only told apart since 0.3.1. |
 | builds `Moloni`, `SettingsCheck`, `AdoptDocument` or `ReconcileDocument` with `new`, or extends one with its own constructor | Their constructors changed. Resolve them from the container. |
+| calls `InvoiceLine::lineTaxCents()` or `InvoiceData::totalCents()` without a booted Laravel application (a plain PHPUnit test, a script) | They now ask the container for the configured platform and throw a `BindingResolutionException` without it. Boot the application, e.g. with Laravel's `TestCase`. |
+| calls or overrides `IssueDocument::handle()` | Its parameters changed. Let the container call it: `app()->call([$job, 'handle'])`, or dispatch the job. |
 | extends `DownloadDocumentPdfController` | `__invoke()` now returns `RedirectResponse` or `Response`. On classic it still redirects. |
 
 ### Added
@@ -47,12 +65,12 @@ On either platform:
 
 Only with Moloni ON:
 
-- `InvoiceData` and `InvoiceLine` totals follow its VAT rounding, which can differ by a cent. On classic they are the same as in 0.2.
+- `InvoiceData` and `InvoiceLine` totals follow its VAT rounding, which can differ by a cent. On classic they are the same as in 0.2, but they now need a booted application on either platform.
 - `Moloni::pdfLink()` throws, as there are no links, and `DownloadPdfAction` serves the PDF through the application.
 
 ### Fixed
 
-- Recovering a lost document of a final consumer could take another final consumer's document with the same reference, document set and total. It must now have that customer's own number.
+- Recovering a lost document of a final consumer could take another final consumer's document with the same reference, document set and total. It must now have that customer's own number. Customers without any data share one number: see 0.3.1.
 
 ## 0.2.1 - 2026-12-05
 
