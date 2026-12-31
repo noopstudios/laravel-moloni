@@ -10,6 +10,7 @@ use Illuminate\Contracts\Queue\ShouldBeUnique;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Bus\Dispatchable;
 use Illuminate\Queue\InteractsWithQueue;
+use Illuminate\Queue\Jobs\SyncJob;
 use Illuminate\Queue\SerializesModels;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Cache;
@@ -273,7 +274,12 @@ class IssueDocument implements ShouldBeUnique, ShouldQueue
             // count; without a queue to come back from, moloni:recover or a new reconcile() does.
             $document->attempts--;
             $document->save();
-            $this->release($wait);
+
+            // Released, a job keeps its unique lock until it runs again. A sync queue never runs it
+            // again: ending it instead lets the next dispatch in.
+            if (! $this->job instanceof SyncJob) {
+                $this->release($wait);
+            }
 
             return;
         }
