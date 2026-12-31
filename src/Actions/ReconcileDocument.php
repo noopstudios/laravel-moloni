@@ -2,8 +2,10 @@
 
 namespace Noop\Moloni\Actions;
 
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Support\Facades\Event;
 use Noop\Moloni\Contracts\Platform;
+use Noop\Moloni\Data\Reconciliation;
 use Noop\Moloni\Enums\DocumentStatus;
 use Noop\Moloni\Enums\DocumentType;
 use Noop\Moloni\Events\DocumentFailed;
@@ -18,7 +20,8 @@ use Noop\Moloni\Support\Message;
  *
  * The platform says what it has (Platform::reconcile()): nothing that could be the document, which
  * may then be issued; exactly the document, which is adopted; or anything else, and the row is left
- * Unknown for a person to decide.
+ * Unknown for a person to decide. A document that a lost one of another invoiceable may have left
+ * is not adopted either.
  *
  * A pro-forma or receipt whose insert was never sent (insert_sent_at null) is not looked for: it
  * cannot exist in Moloni.
@@ -51,7 +54,14 @@ class ReconcileDocument
             return false;
         }
 
-        $this->adopt($document, $result->documentId, $result->number, $result->appliedCents);
+        // Asked after the lookup: a row is marked as sent before its document can be in Moloni.
+        if ($this->mayBelongToAnother($document, $result->customerId)) {
+            $this->leaveUnknown($document, Message::get('Moloni has a document with the reference :reference that may be the unconfirmed one of another request with the same reference; reconcile that one first, or check them in Moloni.', ['reference' => $document->reference]));
+
+            return true;
+        }
+
+        $this->adopt($document, $result);
 
         return true;
     }
@@ -89,17 +99,69 @@ class ReconcileDocument
 
     private function lostPredecessor(InvoiceDocument $document): ?InvoiceDocument
     {
+        // Not by document set: before 0.3 a lost document could be reissued in another one.
+        return $this->sentWithoutId($document)
+            ->where('status', DocumentStatus::Superseded)
+            ->where('invoiceable_type', $document->invoiceable_type)
+            ->where('invoiceable_id', $document->invoiceable_id)
+            ->where('id', '<', $document->getKey())
+            ->orderByDesc('insert_sent_at')
+            ->first();
+    }
+
+    /**
+     * Whether the document found, issued to $customerId, may be the lost one of another invoiceable:
+     * another row with the reference, in the document set, was sent for that customer and is still
+     * unresolved. A superseded row is resolved once a later one of its invoiceable has a Moloni id,
+     * as that one looked for it first.
+     */
+    private function mayBelongToAnother(InvoiceDocument $document, ?int $customerId): bool
+    {
+        $invoiceable = fn (InvoiceDocument $row) => [$row->invoiceable_type, (string) $row->invoiceable_id];
+
+        return $this->sentWithoutId($document)
+            ->where('document_set_id', $document->document_set_id)
+            ->whereIn('status', [DocumentStatus::Issuing, DocumentStatus::Unknown, DocumentStatus::Superseded])
+            ->get()
+            ->contains(fn (InvoiceDocument $other) => $invoiceable($other) !== $invoiceable($document)
+                && ($customerId === null || $other->customer_id === null || $other->customer_id === $customerId)
+                && ($other->status !== DocumentStatus::Superseded || ! $this->resolvedLater($other)));
+    }
+
+    private function resolvedLater(InvoiceDocument $superseded): bool
+    {
+        return $this->sameRequest($superseded)
+            ->where('document_set_id', $superseded->document_set_id)
+            ->where('invoiceable_type', $superseded->invoiceable_type)
+            ->where('invoiceable_id', $superseded->invoiceable_id)
+            ->where('id', '>', $superseded->getKey())
+            ->whereNotNull('document_id')
+            ->exists();
+    }
+
+    /**
+     * The other rows that may have left a document in Moloni that is not recorded.
+     *
+     * @return Builder<InvoiceDocument>
+     */
+    private function sentWithoutId(InvoiceDocument $document): Builder
+    {
+        return $this->sameRequest($document)->whereNull('document_id')->whereNotNull('insert_sent_at');
+    }
+
+    /**
+     * The other rows whose document would be looked for in the same place.
+     *
+     * @return Builder<InvoiceDocument>
+     */
+    private function sameRequest(InvoiceDocument $document): Builder
+    {
         return InvoiceDocument::query()
             ->where('platform', $document->platform)
             ->where('company_id', $document->company_id)
             ->where('type', $document->type)
             ->where('reference', $document->reference)
-            ->where('status', DocumentStatus::Superseded)
-            ->whereNull('document_id')
-            ->whereKeyNot($document->getKey())
-            ->whereNotNull('insert_sent_at')
-            ->orderByDesc('insert_sent_at')
-            ->first();
+            ->whereKeyNot($document->getKey());
     }
 
     /**
@@ -120,13 +182,15 @@ class ReconcileDocument
         ]);
     }
 
-    private function adopt(InvoiceDocument $document, int $documentId, ?string $documentNumber, ?int $appliedCents): void
+    private function adopt(InvoiceDocument $document, Reconciliation $found): void
     {
-        $mismatch = self::appliedMismatch($document, $appliedCents);
+        $mismatch = self::appliedMismatch($document, $found->appliedCents);
         $document->fill([
             'status' => DocumentStatus::Issued,
-            'document_id' => $documentId,
-            'document_number' => $documentNumber,
+            'document_id' => $found->documentId,
+            'document_number' => $found->number,
+            'customer_id' => $document->customer_id ?? $found->customerId,
+            'customer_number' => $document->customer_number ?? $found->customerNumber,
             'issued_at' => now(),
             'error_type' => $mismatch === null ? null : IssueDocument::TOTAL_MISMATCH,
             'error_message' => $mismatch,

@@ -52,7 +52,7 @@ class OnReconciler
             $credit = $document->type === DocumentType::CreditNote ? $this->client->document($document->type, $header->id) : null;
 
             if ($credit === null || $this->creditsOrigin($document, $credit)) {
-                return Reconciliation::found($header->id, $header->label(), $credit?->appliedCents());
+                return Reconciliation::found($header->id, $header->label(), $credit?->appliedCents(), $header->customerId, $header->customerNumber);
             }
         }
 

@@ -60,7 +60,14 @@ class Reconciler
         }
 
         if (count($blocking) === 1 && $this->adoptable($document, $blocking[0])) {
-            return Reconciliation::found((int) $blocking[0]['document_id'], MoloniClient::documentNumber($blocking[0]));
+            $row = $blocking[0];
+
+            return Reconciliation::found(
+                (int) $row['document_id'],
+                MoloniClient::documentNumber($row),
+                customerId: is_numeric($row['customer_id'] ?? null) ? (int) $row['customer_id'] : null,
+                customerNumber: is_scalar($row['entity_number'] ?? null) ? (string) $row['entity_number'] : null,
+            );
         }
 
         return Reconciliation::inconclusive(Message::get('Moloni already has :count document(s) with the reference :reference in this series that cannot be confirmed as this one; check them in Moloni.', [
