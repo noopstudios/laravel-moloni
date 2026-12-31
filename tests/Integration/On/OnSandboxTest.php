@@ -1,0 +1,258 @@
+<?php
+
+/*
+ * The Moloni ON client against the real API, in a Moloni ON test company. Excluded from the
+ * default run; run it with:
+ *
+ *     MOLONI_SANDBOX_ENV=/path/to/.env.sandbox vendor/bin/pest --group=sandbox tests/Integration/On
+ *
+ * MOLONI_ON_API_KEY and MOLONI_ON_SANDBOX_COMPANY_ID come from the environment or from that file
+ * (default: .env.sandbox in the repository root, git-ignored). Without both, every test is skipped.
+ *
+ * Every run issues real, irreversible documents (about eight) in that company, in the default
+ * series, dated now, for a fictitious customer. Never use a company that communicates with the tax
+ * authority.
+ */
+
+use Dotenv\Dotenv;
+use Illuminate\Http\Client\Events\RequestSending;
+use Illuminate\Support\Facades\Event;
+use Illuminate\Support\Str;
+use Noop\Moloni\Enums\DocumentType;
+use Noop\Moloni\Enums\FailureType;
+use Noop\Moloni\On\Data\Company;
+use Noop\Moloni\On\Data\Country;
+use Noop\Moloni\On\Data\CustomerInput;
+use Noop\Moloni\On\Data\DocumentInput;
+use Noop\Moloni\On\Data\LineInput;
+use Noop\Moloni\On\Data\MaturityDate;
+use Noop\Moloni\On\Data\PaymentInput;
+use Noop\Moloni\On\Data\ProductInput;
+use Noop\Moloni\On\Data\ReceiptInput;
+use Noop\Moloni\On\OnClient;
+use Noop\Moloni\On\OnConnector;
+use PHPUnit\Framework\Assert;
+
+const ON_SANDBOX_CUSTOMER = 'SBX-DOCS';
+
+const ON_SANDBOX_PRODUCT = 'SBX-SERVICE';
+
+beforeEach(function () {
+    $companyId = onSandboxCompanyId();
+    config(['moloni.on.api_key' => onSandboxValue('MOLONI_ON_API_KEY')]);
+
+    // Last line of defence: no mutation leaves for another company.
+    Event::listen(RequestSending::class, function (RequestSending $event) use ($companyId) {
+        if ($event->request->url() !== OnConnector::URL) {
+            return;
+        }
+
+        $body = json_decode($event->request->body(), true, flags: JSON_THROW_ON_ERROR);
+
+        if (! str_starts_with($body['query'], 'query') && ($body['variables']['companyId'] ?? null) !== $companyId) {
+            throw new RuntimeException('Blocked a Moloni ON mutation for another company.');
+        }
+    });
+});
+
+function onSandboxValue(string $name): string
+{
+    $value = getenv($name);
+
+    if (! is_string($value) || $value === '') {
+        $path = getenv('MOLONI_SANDBOX_ENV') ?: dirname(__DIR__, 3).'/.env.sandbox';
+        $value = is_file($path) ? (Dotenv::parse((string) file_get_contents($path))[$name] ?? null) : null;
+    }
+
+    return is_string($value) ? trim($value) : '';
+}
+
+function onSandboxCompanyId(): int
+{
+    $companyId = onSandboxValue('MOLONI_ON_SANDBOX_COMPANY_ID');
+
+    if ($companyId === '' || onSandboxValue('MOLONI_ON_API_KEY') === '') {
+        Assert::markTestSkipped('No Moloni ON test company (set MOLONI_ON_API_KEY and MOLONI_ON_SANDBOX_COMPANY_ID).');
+    }
+
+    return ctype_digit($companyId) ? (int) $companyId : Assert::fail('MOLONI_ON_SANDBOX_COMPANY_ID must be a positive integer.');
+}
+
+function onSandbox(): OnClient
+{
+    return new OnClient(new OnConnector, onSandboxCompanyId(...));
+}
+
+function onSandboxReference(): string
+{
+    return 'SBX-'.now()->format('ymdHis').'-'.Str::random(4);
+}
+
+function onSandboxCustomerId(): int
+{
+    return onSandbox()->customersByNumber(ON_SANDBOX_CUSTOMER)[0]->id
+        ?? onSandbox()->createCustomer(new CustomerInput(ON_SANDBOX_CUSTOMER, 'Cliente de Teste', 1, 1, address: 'Rua de Teste 1', zipCode: '1000-001', city: 'Lisboa'));
+}
+
+function onSandboxProductId(): int
+{
+    return onSandbox()->productsByReference(ON_SANDBOX_PRODUCT)[0]->id
+        ?? onSandbox()->createProduct(new ProductInput(ON_SANDBOX_PRODUCT, 'Serviço de teste', '10', onSandbox()->measurementUnits()[0]->id, onSandbox()->productCategories()[0]->id, onSandboxTaxId(23)));
+}
+
+function onSandboxTaxId(float $rate): int
+{
+    return onSandbox()->taxes('PT', $rate)[0]->id ?? Assert::fail("The test company has no PT tax of {$rate}%.");
+}
+
+function onSandboxPayment(int $cents): PaymentInput
+{
+    return new PaymentInput(onSandbox()->paymentMethods()[0]->id, $cents);
+}
+
+/**
+ * @param  list<LineInput>|null  $lines  Default: lines whose classic total differs, and an exempt one.
+ */
+function onSandboxDocument(DocumentType $type, ?array $lines = null): DocumentInput
+{
+    $productId = onSandboxProductId();
+
+    return new DocumentInput(
+        onSandbox()->documentSets($type)[0]->id,
+        onSandboxCustomerId(),
+        onSandboxReference(),
+        $lines ?? [
+            new LineInput($productId, 'Linha A', 12, '34.279', 13, onSandboxTaxId(13)),
+            new LineInput($productId, 'Linha B', 0.333, '8.13008', 23, onSandboxTaxId(23), summary: 'Resumo'),
+            new LineInput($productId, 'Linha C', 1, '5.005', 0, exemptionReason: 'M07'),
+        ],
+        now()->addDays(30)->format('Y-m-d'),
+        onSandbox()->maturityDates()[0]->id,
+    );
+}
+
+it('reads the lists for the settings', function () {
+    $client = onSandbox();
+
+    expect(array_map(fn (Company $company) => $company->id, $client->companies()))->toContain(onSandboxCompanyId())
+        ->and(count($client->countries()))->toBeGreaterThan(200)
+        ->and(array_values(array_filter($client->countries(), fn (Country $country) => $country->iso === 'PT')))->toHaveCount(1)
+        ->and(array_column($client->languages(), 'iso'))->toContain('PT')
+        ->and(array_column($client->exemptionReasons('PT'), 'code'))->toContain('M07', 'M99')
+        ->and(array_map(fn (MaturityDate $date) => $date->days, $client->maturityDates()))->toContain(0)
+        ->and($client->paymentMethods())->not->toBeEmpty()
+        ->and($client->measurementUnits())->not->toBeEmpty()
+        ->and($client->productCategories())->not->toBeEmpty()
+        ->and($client->taxes('PT', 23))->not->toBeEmpty();
+
+    foreach (DocumentType::cases() as $type) {
+        expect($client->documentSets($type))->not->toBeEmpty();
+    }
+});
+
+it('creates, finds and updates a customer', function () {
+    $number = 'SBX'.now()->format('ymdHis');
+    // Nine digits starting with 0 are nobody's tax number.
+    $vat = '0'.random_int(10000000, 99999999);
+    $id = onSandbox()->createCustomer(new CustomerInput($number, 'Cliente Criado', 1, 1, $vat));
+
+    onSandbox()->updateCustomer($id, new CustomerInput($number, 'Cliente Atualizado', 1, 1, $vat, city: 'Porto'));
+    $found = onSandbox()->customersByVat($vat);
+
+    expect($found)->toHaveCount(1)
+        ->and([$found[0]->id, $found[0]->number, $found[0]->name, $found[0]->city])->toBe([$id, $number, 'Cliente Atualizado', 'Porto'])
+        ->and(onSandbox()->customersByNumber(strtolower($number))[0]->id)->toBe($id)
+        ->and(catchMoloniException(fn () => onSandbox()->createCustomer(new CustomerInput($number, 'Repetido', 1, 1)))->type)->toBe(FailureType::Validation);
+});
+
+it('issues an invoice, settles part of it, nullifies the receipt and fetches the PDF', function () {
+    $client = onSandbox();
+    $input = onSandboxDocument(DocumentType::Invoice);
+    $id = $client->createInvoice($input);
+    $found = $client->findByReference($input->reference);
+    $document = $client->document(DocumentType::Invoice, $id);
+
+    expect(array_column($found, 'id'))->toBe([$id])
+        ->and($found[0])->toEqual($document->header)
+        ->and($document->header->isClosed)->toBeTrue()
+        ->and($document->header->calculationsMode)->toBe(1)
+        ->and($document->header->totalCents)->toBe($input->amounts()->totalCents())
+        ->and($document->netCents)->toBe($input->amounts()->netCents)
+        ->and($document->taxCents)->toBe($input->amounts()->taxCents)
+        ->and($client->findByReference(strtolower($input->reference)))->toBe([]);
+
+    foreach ($input->lines as $index => $line) {
+        $read = $document->lines[$index];
+
+        expect([$read->name, $read->summary, $read->quantity, (float) $read->unitNetPrice, $read->exemptionReason])
+            ->toBe([$line->name, $line->summary, $line->quantity, (float) $line->unitNetPrice, $line->exemptionReason])
+            ->and($read->taxes[0]->taxId ?? null)->toBe($line->taxId);
+    }
+
+    $receipt = new ReceiptInput($client->documentSets(DocumentType::Receipt)[0]->id, $input->customerId, onSandboxReference(), [$id => 1000], onSandboxPayment(1000));
+    $receiptId = $client->createReceipt($receipt);
+    $settled = $client->document(DocumentType::Invoice, $id);
+
+    expect(array_column($client->findByReference($receipt->reference), 'id'))->toBe([$receiptId])
+        ->and($client->document(DocumentType::Receipt, $receiptId)->origins[0]->documentId)->toBe($id)
+        ->and($settled->header->settledCents)->toBe(1000)
+        ->and($settled->header->outstandingCents)->toBe($input->amounts()->totalCents() - 1000)
+        ->and([$settled->dependants[0]->documentId, $settled->dependants[0]->appliedCents])->toBe([$receiptId, 1000])
+        ->and(catchMoloniException(fn () => $client->nullify(DocumentType::Invoice, $id, 'Teste'))->type)->toBe(FailureType::Validation);
+
+    $client->nullify(DocumentType::Receipt, $receiptId, 'Teste');
+
+    expect($client->document(DocumentType::Receipt, $receiptId)->header->isNullified)->toBeTrue()
+        ->and($client->document(DocumentType::Invoice, $id)->header->settledCents)->toBe(0)
+        ->and(catchMoloniException(fn () => $client->nullify(DocumentType::Receipt, $receiptId, 'Teste'))->type)->toBe(FailureType::Validation)
+        ->and($client->pdf(DocumentType::Invoice, $id))->toStartWith('%PDF-');
+});
+
+it('issues an invoice-receipt and credits part of it', function () {
+    $client = onSandbox();
+    $input = onSandboxDocument(DocumentType::InvoiceReceipt);
+    $id = $client->createInvoiceReceipt($input, onSandboxPayment($input->amounts()->totalCents()));
+    $origin = $client->document(DocumentType::InvoiceReceipt, $id);
+    $line = $origin->lines[0];
+
+    expect($origin->header->totalCents)->toBe($input->amounts()->totalCents());
+
+    $credit = onSandboxDocument(DocumentType::CreditNote, [
+        new LineInput($line->productId, $line->name, 5, $line->unitNetPrice, $line->taxes[0]->rate, $line->taxes[0]->taxId, originDocumentId: $id, originLineId: $line->id),
+    ]);
+    $creditId = $client->createCreditNote($credit);
+    $note = $client->document(DocumentType::CreditNote, $creditId);
+
+    expect($note->header->totalCents)->toBe($credit->amounts()->totalCents())
+        ->and($note->origins[0]->valueCents)->toBe($credit->amounts()->totalCents())
+        ->and($note->lines[0]->originLineId)->toBe($line->id)
+        ->and(array_column($client->document(DocumentType::InvoiceReceipt, $id)->dependants, 'documentId'))->toBe([$creditId])
+        // Five of the twelve units are credited: eight more are one too many.
+        ->and(catchMoloniException(fn () => $client->createCreditNote(onSandboxDocument(DocumentType::CreditNote, [
+            new LineInput($line->productId, $line->name, 8, $line->unitNetPrice, $line->taxes[0]->rate, $line->taxes[0]->taxId, originDocumentId: $id, originLineId: $line->id),
+        ])))->type)->toBe(FailureType::Validation);
+});
+
+it('converts a pro-forma once', function () {
+    $client = onSandbox();
+    $id = $client->createProforma(onSandboxDocument(DocumentType::Proforma));
+    $lines = array_map(fn ($line) => new LineInput(
+        $line->productId, $line->name, $line->quantity, $line->unitNetPrice, $line->taxes[0]->rate ?? 0.0, $line->taxes[0]->taxId ?? null,
+        $line->taxes === [] ? $line->exemptionReason : null, $line->summary, $id, $line->id,
+    ), $client->document(DocumentType::Proforma, $id)->lines);
+    $invoiceId = $client->createInvoice(onSandboxDocument(DocumentType::Invoice, $lines));
+
+    expect($client->document(DocumentType::Invoice, $invoiceId)->origins[0]->documentId)->toBe($id)
+        ->and($client->document(DocumentType::Proforma, $id)->header->outstandingCents)->toBe(0)
+        ->and(catchMoloniException(fn () => $client->createInvoice(onSandboxDocument(DocumentType::Invoice, $lines)))->type)->toBe(FailureType::Validation);
+});
+
+it('is refused as another type, an unknown document or a bad key', function () {
+    expect(catchMoloniException(fn () => onSandbox()->document(DocumentType::Invoice, 1))->type)->toBe(FailureType::Validation)
+        ->and(catchMoloniException(fn () => onSandbox()->nullify(DocumentType::Invoice, 1, 'Teste'))->type)->toBe(FailureType::Validation)
+        ->and(catchMoloniException(fn () => onSandbox()->pdf(DocumentType::Invoice, 1))->type)->toBe(FailureType::Validation);
+
+    config(['moloni.on.api_key' => 'apik:0:not-a-key']);
+
+    expect(catchMoloniException(fn () => onSandbox()->companies())->type)->toBe(FailureType::Authentication);
+});
