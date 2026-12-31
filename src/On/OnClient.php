@@ -380,7 +380,7 @@ class OnClient
     {
         $rows = $this->globalList('companies', 'companyId name vat countryId', 'companyId');
 
-        return array_map(fn (Row $row) => new Company($row->int('companyId'), $row->string('name'), $row->string('vat'), $row->nullableInt('countryId')), $rows);
+        return array_map(fn (Row $row) => new Company($row->int('companyId'), $row->string('name'), $row->nullableString('vat'), $row->nullableInt('countryId')), $rows);
     }
 
     /**

@@ -1,7 +1,7 @@
 <?php
 
 /*
- * The Moloni ON client against the real API, in a Moloni ON test company. Excluded from the
+ * The Moloni ON client, and the package on it, against the real API in a Moloni ON test company. Excluded from the
  * default run; run it with:
  *
  *     MOLONI_SANDBOX_ENV=/path/to/.env.sandbox vendor/bin/pest --group=sandbox tests/Integration/On
@@ -9,17 +9,30 @@
  * MOLONI_ON_API_KEY and MOLONI_ON_SANDBOX_COMPANY_ID come from the environment or from that file
  * (default: .env.sandbox in the repository root, git-ignored). Without both, every test is skipped.
  *
- * Every run issues real, irreversible documents (about ten) in that company, in the default
+ * Every run issues real, irreversible documents (about thirty) in that company, in the default
  * series, dated now, for a fictitious customer. Never use a company that communicates with the tax
  * authority.
  */
 
 use Dotenv\Dotenv;
+use GuzzleHttp\Psr7\Response;
 use Illuminate\Http\Client\Events\RequestSending;
 use Illuminate\Support\Facades\Event;
+use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Str;
+use Noop\Moloni\Contracts\Platform;
+use Noop\Moloni\Data\CreditLine;
+use Noop\Moloni\Data\CustomerData;
+use Noop\Moloni\Data\InvoiceData;
+use Noop\Moloni\Data\InvoiceLine;
+use Noop\Moloni\Data\PaymentData;
+use Noop\Moloni\Enums\CatalogList;
+use Noop\Moloni\Enums\DocumentStatus;
 use Noop\Moloni\Enums\DocumentType;
 use Noop\Moloni\Enums\FailureType;
+use Noop\Moloni\Facades\Moloni;
+use Noop\Moloni\Models\InvoiceDocument;
+use Noop\Moloni\Models\InvoiceDocumentLink;
 use Noop\Moloni\On\Data\Company;
 use Noop\Moloni\On\Data\Country;
 use Noop\Moloni\On\Data\CustomerInput;
@@ -32,7 +45,10 @@ use Noop\Moloni\On\Data\ProductInput;
 use Noop\Moloni\On\Data\ReceiptInput;
 use Noop\Moloni\On\OnClient;
 use Noop\Moloni\On\OnConnector;
+use Noop\Moloni\Settings\SettingsCheck;
+use Noop\Moloni\Tests\Fixtures\Order;
 use PHPUnit\Framework\Assert;
+use Psr\Http\Message\ResponseInterface;
 
 const ON_SANDBOX_CUSTOMER = 'SBX-DOCS';
 
@@ -110,6 +126,58 @@ function onSandboxTaxId(float $rate): int
 function onSandboxPayment(int $cents): PaymentInput
 {
     return new PaymentInput(onSandbox()->paymentMethods()[0]->id, $cents);
+}
+
+/**
+ * The package as an application configured for the test company uses it. Every reference is new, so
+ * no document of an earlier run is ever taken for one of this run.
+ */
+function onSandboxPackage(): void
+{
+    config(['moloni.platform' => 'on', 'moloni.prefix' => 'SBX', 'moloni.customer_updates' => 'own', 'moloni.queue_connection' => 'sync', 'app.timezone' => 'UTC']);
+    $client = onSandbox();
+    $dueToday = collect($client->maturityDates())->first(fn (MaturityDate $date) => $date->days === 0) ?? Assert::fail('The test company has no maturity date of 0 days.');
+
+    useMoloniSettings([
+        'company_id' => onSandboxCompanyId(),
+        'document_sets' => array_map(fn (DocumentType $type) => $client->documentSets($type)[0]->id, array_column(DocumentType::cases(), null, 'value')),
+        'payment_methods' => ['card' => $client->paymentMethods()[0]->id],
+        'maturity_dates' => [0 => $dueToday->id],
+        'default_category_id' => $client->productCategories()[0]->id,
+        'default_unit_id' => $client->measurementUnits()[0]->id,
+        'default_product_id' => null,
+        // The test company may have several taxes of a rate.
+        'tax_overrides' => ['23' => onSandboxTaxId(23), '13' => onSandboxTaxId(13)],
+        'exemption_reasons' => ['eu_business' => 'M07'],
+        'fiscal_zone' => 'PT',
+    ]);
+
+    $run = onSandboxReference();
+    Order::$referenceUsing = fn (Order $order) => "{$run}-{$order->id}";
+    Order::$invoiceDataUsing = fn () => new InvoiceData(
+        new CustomerData('DOCS', null, 'Cliente de Teste', null, 'Rua de Teste 1', '1000-001', 'Lisboa'),
+        [
+            new InvoiceLine('Linha A', 12, '34.279', 13, reference: ON_SANDBOX_PRODUCT),
+            new InvoiceLine('Linha B', 0.333, '8.13008', 23, reference: ON_SANDBOX_PRODUCT, summary: 'Resumo'),
+            new InvoiceLine('Linha C', 1, '5.005', 0, 'M07', reference: ON_SANDBOX_PRODUCT),
+        ],
+    );
+}
+
+function onSandboxOrder(): Order
+{
+    return Order::create(['customer_vat' => '']);
+}
+
+function onSandboxPaid(int $cents): PaymentData
+{
+    return new PaymentData('card', now(), $cents, 'Teste');
+}
+
+/** What the document still owes in Moloni, in cents. */
+function onSandboxOwed(InvoiceDocument $document): ?int
+{
+    return onSandbox()->document($document->type, (int) $document->document_id)->header->outstandingCents;
 }
 
 /**
@@ -280,4 +348,132 @@ it('is refused as another type, an unknown document or a bad key', function () {
     config(['moloni.on.api_key' => 'apik:0:not-a-key']);
 
     expect(catchMoloniException(fn () => onSandbox()->companies())->type)->toBe(FailureType::Authentication);
+});
+
+it('offers valid settings to the package', function () {
+    onSandboxPackage();
+
+    expect(app(SettingsCheck::class)->readiness())->toBe([]);
+
+    foreach (CatalogList::cases() as $list) {
+        expect(app(Platform::class)->catalogOptions($list))->not->toBeEmpty();
+    }
+});
+
+it('issues, settles in part, credits and cancels through the package', function () {
+    onSandboxPackage();
+    $invoice = Moloni::invoice(onSandboxOrder());
+    $total = (int) $invoice->expected_total_cents;
+
+    expect($invoice->status)->toBe(DocumentStatus::Issued)
+        ->and($invoice->error_type)->toBeNull()
+        ->and($invoice->document_number)->not->toBeNull()
+        ->and(onSandboxOwed($invoice))->toBe($total);
+
+    $receipt = Moloni::receipt(onSandboxOrder(), [[$invoice, 40000]], onSandboxPaid(40000));
+
+    expect($receipt->status)->toBe(DocumentStatus::Issued)
+        ->and($receipt->error_type)->toBeNull()
+        ->and(onSandboxOwed($invoice))->toBe($invoice->outstandingCents())->toBe($total - 40000);
+
+    // Worth more than what is left to pay.
+    $credit = Moloni::creditNote($invoice, [new CreditLine(0, 5)]);
+
+    expect($credit->status)->toBe(DocumentStatus::Issued)
+        ->and($credit->error_type)->toBeNull()
+        ->and($credit->expected_total_cents)->toBe(19368)
+        ->and(onSandboxOwed($invoice))->toBe($invoice->outstandingCents())->toBe(0);
+
+    Moloni::cancel($receipt, 'Teste');
+
+    expect($receipt->status)->toBe(DocumentStatus::Voided)
+        ->and(onSandboxOwed($invoice))->toBe($invoice->outstandingCents())
+        ->and(Moloni::pdfBytes($invoice))->toStartWith('%PDF-');
+});
+
+it('settles two invoices with one receipt through the package', function () {
+    onSandboxPackage();
+    // Not a final consumer; nine digits starting with 0 are nobody's tax number.
+    Order::$invoiceDataUsing = fn () => new InvoiceData(
+        new CustomerData('JOINT', '012345678', 'Empresa de Teste', null, null, null, null),
+        [new InvoiceLine('Linha A', 3, '33.335', 23, reference: ON_SANDBOX_PRODUCT)],
+    );
+    $first = Moloni::invoice(onSandboxOrder());
+    $second = Moloni::invoice(onSandboxOrder());
+
+    $receipt = Moloni::receipt(onSandboxOrder(), [[$first, (int) $first->expected_total_cents], [$second, 1000]], onSandboxPaid($first->expected_total_cents + 1000));
+
+    expect($receipt->status)->toBe(DocumentStatus::Issued)
+        ->and($first->customer_id)->toBe($second->customer_id)
+        ->and(onSandboxOwed($first))->toBe(0)
+        ->and(onSandboxOwed($second))->toBe($second->outstandingCents())->toBe($second->expected_total_cents - 1000);
+});
+
+it('converts a pro-forma and credits the invoice-receipt whole through the package', function () {
+    onSandboxPackage();
+    $proforma = Moloni::proforma(onSandboxOrder(), 'quote');
+    $receipt = Moloni::convert($proforma, onSandboxPaid((int) $proforma->expected_total_cents));
+    $credit = Moloni::creditNote($receipt);
+
+    foreach ([$proforma, $receipt, $credit] as $document) {
+        expect($document->status)->toBe(DocumentStatus::Issued)
+            ->and($document->error_type)->toBeNull();
+    }
+
+    expect($credit->expected_total_cents)->toBe($receipt->expected_total_cents)
+        ->and(onSandboxOwed($proforma))->toBe(0);
+});
+
+it('finds the document whose answer was lost, through the package', function (DocumentType $type) {
+    onSandboxPackage();
+    $invoice = $type === DocumentType::Invoice ? null : Moloni::invoice(onSandboxOrder());
+    $lost = false;
+    // Moloni applies the insert; the application sees a gateway error.
+    Http::globalResponseMiddleware(function (ResponseInterface $response) use (&$lost, $type) {
+        $isInsert = str_contains((string) $response->getBody(), '"'.$type->value.'Create"');
+        $response->getBody()->rewind();
+
+        if ($lost || ! $isInsert) {
+            return $response;
+        }
+
+        $lost = true;
+
+        return new Response(502);
+    });
+
+    $document = $invoice === null
+        ? Moloni::invoice(onSandboxOrder())
+        : Moloni::receipt(onSandboxOrder(), [[$invoice, 1000]], onSandboxPaid(1000));
+    expect($document->status)->toBe(DocumentStatus::Unknown)
+        ->and($document->document_id)->toBeNull();
+
+    Moloni::reconcile($document);
+    $document->refresh();
+
+    expect($document->status)->toBe(DocumentStatus::Issued)
+        ->and(array_column(onSandbox()->findByReference($document->reference), 'id'))->toBe([$document->document_id]);
+})->with([DocumentType::Invoice, DocumentType::Receipt]);
+
+it('adopts documents through the package and credits them', function () {
+    onSandboxPackage();
+    $issued = Moloni::invoice(onSandboxOrder());
+    $receipt = Moloni::receipt(onSandboxOrder(), [[$issued, 1000]], onSandboxPaid(1000));
+    [$invoiceId, $receiptId] = [(int) $issued->document_id, (int) $receipt->document_id];
+    InvoiceDocumentLink::query()->delete();
+    InvoiceDocument::query()->delete();
+
+    $invoice = Moloni::adopt(DocumentType::Invoice, $invoiceId);
+    expect($invoice->unadoptedDependantIds())->toBe([$receiptId]);
+    Moloni::adopt(DocumentType::Receipt, $receiptId);
+
+    expect($invoice->expected_total_cents)->toBe($issued->expected_total_cents)
+        ->and($invoice->outstandingCents())->toBe(onSandboxOwed($invoice))
+        ->and($invoice->adoptionGapCents())->toBe(0);
+
+    $credit = Moloni::creditNote($invoice, [new CreditLine(1, 0.333)]);
+
+    expect($credit->status)->toBe(DocumentStatus::Issued)
+        ->and($credit->error_type)->toBeNull()
+        ->and(onSandboxOwed($invoice))->toBe($invoice->outstandingCents());
 });

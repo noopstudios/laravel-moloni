@@ -162,7 +162,7 @@ it('fills the lists from Moloni ON, asking for a company first', function () {
     config(['moloni.platform' => 'on']);
     useMoloniSettings(['company_id' => null, 'document_sets' => [], 'exemption_reasons' => ['eu_business' => 'M40']]);
     FakeOn::answers([
-        'companies' => FakeOn::pages([['companyId' => 9, 'name' => 'Acme ON', 'vat' => '509999999', 'countryId' => 1]]),
+        'companies' => FakeOn::pages([['companyId' => 9, 'name' => 'Acme ON', 'vat' => null, 'countryId' => 1]]),
         'documentSetsForDocument' => FakeOn::node([['documentSetId' => 61, 'name' => 'ON']]),
         'paymentMethods' => FakeOn::pages([['paymentMethodId' => 62, 'name' => 'Card']]),
         'maturityDates' => FakeOn::pages([['maturityDateId' => 63, 'name' => 'Now', 'days' => 0]]),
