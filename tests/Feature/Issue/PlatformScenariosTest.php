@@ -721,3 +721,20 @@ it('does not give a reissue the Moloni customer of the lost document of someone 
         ->and($new->status)->toBe(DocumentStatus::Unknown)
         ->and($ledger->inserts)->toBe(1);
 })->with(FakeLedger::platforms())->with(['another key' => ['', 'RUI'], 'another VAT' => ['509999999', 'ANA']]);
+
+it('records the customer of the document it finds, not the one it expected', function (string $platform) {
+    $ledger = FakeLedger::open($platform);
+    $ledger->loseNextRequest();
+    $order = psOrder();
+    $lost = Moloni::invoice($order);
+    $ledger->customers[390] = ['id' => 390, 'number' => 'OTHER', 'name' => 'Acme', 'vat' => '509999999'];
+    $ledger->add(DocumentType::Invoice, $lost->reference, 12300, 390);
+
+    $invoice = Moloni::reissue($lost);
+    Moloni::receipt($order, [[$invoice, 12300]], psPayment(12300));
+
+    expect($lost->customer_id)->toBe(301)
+        ->and($invoice->customer_id)->toBe(390)
+        ->and($invoice->customer_number)->toBe('OTHER')
+        ->and($ledger->valid(DocumentType::Receipt)[0]['customer'])->toBe(390);
+})->with(FakeLedger::platforms());

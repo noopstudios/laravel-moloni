@@ -189,8 +189,9 @@ class ReconcileDocument
             'status' => DocumentStatus::Issued,
             'document_id' => $found->documentId,
             'document_number' => $found->number,
-            'customer_id' => $document->customer_id ?? $found->customerId,
-            'customer_number' => $document->customer_number ?? $found->customerNumber,
+            // The document's own: another customer of Moloni can have the same tax number.
+            'customer_id' => $found->customerId ?? $document->customer_id,
+            'customer_number' => $found->customerNumber ?? $document->customer_number,
             'issued_at' => now(),
             'error_type' => $mismatch === null ? null : IssueDocument::TOTAL_MISMATCH,
             'error_message' => $mismatch,
