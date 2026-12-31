@@ -443,6 +443,12 @@ class Moloni
                         throw new MoloniException(__('The document :reference may exist in Moloni, and its company, reference or document set is not the one a new document would have. Reconcile it, with the settings it was requested with, before reissuing it.', ['reference' => $old->reference]), FailureType::Validation);
                     }
 
+                    // Reconciling it compares this customer with that of the lost document. Issuing resolves it again.
+                    if ($old->status === DocumentStatus::Unknown && $this->sameCustomer($old, $attributes)) {
+                        $attributes['customer_id'] = $old->customer_id;
+                        $attributes['customer_number'] = $old->customer_number;
+                    }
+
                     $old->status = DocumentStatus::Superseded;
                     $old->save();
                     $converts = $old->payload['converts'] ?? null;
@@ -1012,6 +1018,20 @@ class Moloni
         if ($document->status === DocumentStatus::Unknown && $document->document_id !== null) {
             throw new MoloniException(__('The document :reference is in Moloni, but was not confirmed here. Reconcile it, with the settings it was requested with, before reissuing it.', ['reference' => $document->reference]), FailureType::Validation);
         }
+    }
+
+    /**
+     * Whether a new document is for the customer of the old one: the same key and tax number.
+     *
+     * @param  array<string, mixed>  $attributes  See attributes().
+     */
+    private function sameCustomer(InvoiceDocument $old, array $attributes): bool
+    {
+        $key = data_get($old->payload, 'invoice.customer.key');
+
+        return $key !== null
+            && $key === data_get($attributes, 'payload.invoice.customer.key')
+            && $old->customer_vat === Vat::normalize($attributes['customer_vat']);
     }
 
     private function assertConvertible(InvoiceDocument $proforma): void

@@ -658,3 +658,52 @@ it('does not reissue an unconfirmed document whose Moloni id is known, which rec
         ->and($document->document_number)->toBe('S/1')
         ->and($ledger->inserts)->toBe(1);
 })->with(FakeLedger::platforms());
+
+it('finds the lost document of a final consumer whose number was built in another year', function (string $platform) {
+    $ledger = FakeLedger::open($platform);
+    $ledger->loseNextAnswer();
+    $lost = Moloni::invoice(psOrder('', 'ANA'));
+    // The customer was resolved just before midnight on 31 December, and the document sent after it.
+    $ledger->documents[7001]['date'] = '2027-01-01T00:00:01.000Z';
+
+    $new = Moloni::reissue($lost);
+
+    expect($new->status)->toBe(DocumentStatus::Issued)
+        ->and($new->document_id)->toBe(7001)
+        ->and($ledger->inserts)->toBe(1);
+})->with(FakeLedger::platforms());
+
+it('resolves the customer again when the lost document never arrived', function (string $platform) {
+    $ledger = FakeLedger::open($platform);
+    $ledger->loseNextRequest();
+    $lost = Moloni::invoice(psOrder('', 'ANA'));
+    Queue::fake();
+    $new = Moloni::reissue($lost);
+    expect($lost->customer_id)->not->toBeNull()
+        ->and($new->customer_id)->toBe($lost->customer_id)
+        ->and($new->customer_number)->toBe('GR26-ANAF');
+    // Without a creation date, the customer gets another number in another year.
+    travelTo(Carbon::parse('2027-01-02 10:00:00'));
+
+    psRun($new);
+
+    expect($new->status)->toBe(DocumentStatus::Issued)
+        ->and($new->customer_number)->toBe('GR27-ANAF')
+        ->and($new->customer_id)->not->toBe($lost->customer_id)
+        ->and($ledger->valid(DocumentType::Invoice)[0]['customer'])->toBe($new->customer_id);
+})->with(FakeLedger::platforms());
+
+it('does not give a reissue the Moloni customer of the lost document of someone else', function (string $platform, string $vat, string $key) {
+    $ledger = FakeLedger::open($platform);
+    $ledger->loseNextAnswer();
+    $order = psOrder('', 'ANA');
+    $lost = Moloni::invoice($order);
+    $order->update(['customer_vat' => $vat]);
+    psOrder('', $key);
+
+    $new = Moloni::reissue($lost);
+
+    expect($new->customer_id)->toBeNull()
+        ->and($new->status)->toBe(DocumentStatus::Unknown)
+        ->and($ledger->inserts)->toBe(1);
+})->with(FakeLedger::platforms())->with(['another key' => ['', 'RUI'], 'another VAT' => ['509999999', 'ANA']]);
