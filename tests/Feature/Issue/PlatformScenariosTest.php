@@ -585,7 +585,6 @@ it('does not take the document a superseded one of another order may have left',
     Order::$referenceUsing = fn () => 'SAME';
     $ledger->loseNextAnswer();
     $lost = Moloni::invoice(psAnonymousOrder($ledger, 'ANA'));
-    travel(1)->seconds();
     Queue::fake();
     $reissue = Moloni::reissue($lost);
     $second = Moloni::invoice(psAnonymousOrder($ledger, 'RUI'));

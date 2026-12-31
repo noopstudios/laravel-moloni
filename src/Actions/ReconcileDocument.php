@@ -150,7 +150,7 @@ class ReconcileDocument
     }
 
     /**
-     * Whether a document requested after this one was sent has a Moloni id: it looked for this one
+     * Whether a document requested since this one was sent has a Moloni id: it looked for this one
      * first. Ids do not tell the order, as a retried document is sent after newer ones.
      */
     private function replaced(InvoiceDocument $superseded): bool
@@ -158,7 +158,7 @@ class ReconcileDocument
         return $this->sameRequest($superseded)->contains(fn (InvoiceDocument $other) => $other->document_id !== null
             && $other->document_set_id === $superseded->document_set_id
             && self::sameInvoiceable($other, $superseded)
-            && $other->created_at > $superseded->insert_sent_at);
+            && $other->created_at >= $superseded->insert_sent_at);
     }
 
     private static function sameInvoiceable(InvoiceDocument $a, InvoiceDocument $b): bool
