@@ -49,6 +49,11 @@ class ClassicPlatform implements Platform
         return app(Reconciler::class)->reconcile($document, $recordedElsewhere);
     }
 
+    public function absenceProvenAfterSeconds(): int
+    {
+        return 0;
+    }
+
     public function document(DocumentType $type, int $documentId): RemoteDocument
     {
         $row = $this->client()->document($documentId);

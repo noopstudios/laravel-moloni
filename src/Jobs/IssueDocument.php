@@ -35,7 +35,9 @@ use Throwable;
  * - every run that is about to insert first looks for the document in Moloni (ReconcileDocument);
  * - the row moves to Issuing by compare-and-set and is committed before the insert is sent, and
  *   its Moloni id is saved right after;
- * - an insert whose outcome is uncertain leaves the row Unknown and is never retried here.
+ * - an insert whose outcome is uncertain leaves the row Unknown and is never retried here;
+ * - after such an insert, not finding the document lets it be sent again only once the platform's
+ *   absenceProvenAfterSeconds() have passed: until then the job is released.
  *
  * Failures before the insert (customer, products, taxes) are retried with backoff when Moloni may
  * answer differently later; the row's `attempts` (runs that tried to issue it) decides the last
@@ -255,11 +257,23 @@ class IssueDocument implements ShouldBeUnique, ShouldQueue
         $document->save();
 
         try {
+            $wait = $reconcile->secondsUntilAbsenceIsProven($document);
+
             if ($reconcile($document)) {
                 return;
             }
         } catch (MoloniException $e) {
             $this->failBeforeInsert($document, $e, absentInMoloni: false);
+
+            return;
+        }
+
+        if ($wait > 0) {
+            // An earlier insert may still show up. Nothing changes on the row and the run does not
+            // count; without a queue to come back from, moloni:recover or a new reconcile() does.
+            $document->attempts--;
+            $document->save();
+            $this->release($wait);
 
             return;
         }
@@ -295,7 +309,8 @@ class IssueDocument implements ShouldBeUnique, ShouldQueue
             $documentId = $platform->insert($document->type, $prepared);
         } catch (MoloniException $e) {
             match ($e->type) {
-                // Only the token request can fail this way, before anything was sent.
+                // Nothing was issued: the login failed before anything was sent, or the platform
+                // refused it for a reason that passes by itself.
                 FailureType::Transient => $this->failBeforeInsert($this->backToPending($document, $sentBefore), $e, absentInMoloni: true),
                 FailureType::Unknown => $this->settle($document, DocumentStatus::Unknown, $e->type->value, $this->message($e)),
                 default => $this->settle($document, DocumentStatus::Failed, $e->type->value, $this->message($e)),

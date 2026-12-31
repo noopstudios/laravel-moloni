@@ -54,6 +54,36 @@ class ReconcileDocument
         return true;
     }
 
+    /**
+     * How many seconds are left until Moloni not having the document proves it may be sent, counted
+     * from the last insert whose outcome is uncertain: this row's, or that of the document it
+     * reissues, which has the same reference. A refused insert issued nothing, so it never waits.
+     * Read it before looking: the lookup must start after the wait, not end after it.
+     */
+    public function secondsUntilAbsenceIsProven(InvoiceDocument $document): int
+    {
+        $window = app(Platform::class)->absenceProvenAfterSeconds();
+
+        if ($window === 0) {
+            return 0;
+        }
+
+        $uncertain = in_array($document->status, [DocumentStatus::Issuing, DocumentStatus::Unknown], true) ? $document->insert_sent_at : null;
+        $reissued = InvoiceDocument::query()
+            ->where('platform', $document->platform)
+            ->where('company_id', $document->company_id)
+            ->where('type', $document->type)
+            ->where('reference', $document->reference)
+            ->where('status', DocumentStatus::Superseded)
+            ->whereNull('document_id')
+            ->whereKeyNot($document->getKey())
+            ->orderByDesc('insert_sent_at')
+            ->first()?->insert_sent_at;
+        $sentAt = collect([$uncertain, $reissued])->filter()->max();
+
+        return $sentAt === null ? 0 : max(0, (int) ceil(now()->diffInSeconds($sentAt->copy()->addSeconds($window), absolute: false)));
+    }
+
     private function adopt(InvoiceDocument $document, int $documentId, ?string $documentNumber): void
     {
         $document->fill([

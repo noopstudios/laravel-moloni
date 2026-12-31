@@ -64,7 +64,7 @@ interface Platform
      *
      * @param  array<string, mixed>  $prepared
      *
-     * @throws MoloniException Transient only when nothing was sent.
+     * @throws MoloniException Transient only when nothing was issued for certain: nothing was sent, or it was refused for a reason that passes by itself. The caller sends it again.
      */
     public function insert(DocumentType $type, array $prepared): int;
 
@@ -81,6 +81,13 @@ interface Platform
      * @throws MoloniException When the platform cannot be read.
      */
     public function reconcile(InvoiceDocument $document, Closure $recordedElsewhere): Reconciliation;
+
+    /**
+     * How long after an insert was sent an "absent" of reconcile() proves it was not applied: 0
+     * when the lookup shows a document as soon as the insert that made it ends. Until then nothing
+     * is sent again; a document that is found counts at once.
+     */
+    public function absenceProvenAfterSeconds(): int;
 
     /**
      * Reads a document back after it was issued or cancelled.
