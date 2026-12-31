@@ -2,12 +2,15 @@
 
 namespace Noop\Moloni\Classic;
 
+use Carbon\CarbonImmutable;
 use Closure;
 use Noop\Moloni\Actions\RequestReceipt;
+use Noop\Moloni\Data\InvoiceData;
 use Noop\Moloni\Data\Reconciliation;
 use Noop\Moloni\Enums\DocumentType;
 use Noop\Moloni\Models\InvoiceDocument;
 use Noop\Moloni\MoloniClient;
+use Noop\Moloni\Resolvers\CustomerResolver;
 use Noop\Moloni\Support\Message;
 use Noop\Moloni\Support\Vat;
 
@@ -262,11 +265,23 @@ class Reconciler
             return $vat === $document->customer_vat;
         }
 
-        // Final consumers share one VAT, so their own customer tells them apart when it is known.
+        // Final consumers share one VAT: their own customer tells them apart, by its id or, before it is
+        // known, by the number this one would get.
         if ($document->customer_id !== null) {
             return is_numeric($row['customer_id'] ?? null) && (int) $row['customer_id'] === $document->customer_id;
         }
 
-        return $vat === Vat::FINAL_CONSUMER;
+        $invoice = $document->payload['invoice'] ?? null;
+        $number = $row['entity_number'] ?? null;
+
+        if (! is_array($invoice) || ! is_scalar($number) || $vat !== Vat::FINAL_CONSUMER) {
+            return false;
+        }
+
+        // The day the document has, read without converting it between timezones.
+        $date = is_string($row['date'] ?? null) ? substr($row['date'], 0, 10) : '';
+        $sentAt = CarbonImmutable::canBeCreatedFromFormat($date, 'Y-m-d') ? CarbonImmutable::parse($date) : null;
+
+        return (string) $number === CustomerResolver::finalConsumerNumber(InvoiceData::fromArray($invoice)->customer, $sentAt);
     }
 }

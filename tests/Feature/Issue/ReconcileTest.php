@@ -188,7 +188,7 @@ it('stays unknown when two closed documents share the reference', function () {
     Event::assertNotDispatched(DocumentIssued::class);
 });
 
-it('matches a final consumer by customer id when it is known, else by the generic VAT', function (?int $customerId, array $row, bool $adopted) {
+it('matches a final consumer by customer id when it is known, else by its number', function (?int $customerId, array $row, bool $adopted) {
     fakeMoloniIssuing([
         '*/invoiceReceipts/getAll/*' => [moloniDocumentRow(['document_id' => 7005, ...$row])],
         '*/customers/getByNumber/*' => [['customer_id' => 301, 'number' => 'GR26-C1F', 'vat' => '999999990', 'name' => 'Acme Lda']],
@@ -204,8 +204,11 @@ it('matches a final consumer by customer id when it is known, else by the generi
 })->with([
     'same customer' => [301, ['entity_vat' => '999999990'], true],
     'another customer' => [301, ['customer_id' => 302, 'entity_vat' => '999999990'], false],
-    'generic VAT' => [null, ['customer_id' => 302, 'entity_vat' => '999999990'], true],
-    'a business VAT' => [null, ['entity_vat' => '509999999'], false],
+    'its number' => [null, ['customer_id' => 302, 'entity_vat' => '999999990', 'entity_number' => 'GR26-C1F'], true],
+    'its number in the year it was sent' => [null, ['entity_vat' => '999999990', 'entity_number' => 'GR25-C1F', 'date' => '2025-12-31T00:00:00+0000'], true],
+    'another number' => [null, ['entity_vat' => '999999990', 'entity_number' => 'GR26-C2F'], false],
+    'no number' => [null, ['entity_vat' => '999999990'], false],
+    'a business VAT' => [null, ['entity_vat' => '509999999', 'entity_number' => 'GR26-C1F'], false],
 ]);
 
 it('keeps the status and retries later when the reconciliation read fails', function (DocumentStatus $status) {

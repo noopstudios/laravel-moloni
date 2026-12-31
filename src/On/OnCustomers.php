@@ -2,6 +2,7 @@
 
 namespace Noop\Moloni\On;
 
+use Carbon\CarbonInterface;
 use Noop\Moloni\Data\CustomerData;
 use Noop\Moloni\Data\ResolvedCustomer;
 use Noop\Moloni\Enums\FailureType;
@@ -70,9 +71,9 @@ class OnCustomers
     /**
      * The number the package gives this customer in Moloni ON.
      */
-    public static function numberOf(CustomerData $customer): string
+    public static function numberOf(CustomerData $customer, ?CarbonInterface $sentAt = null): string
     {
-        return self::isGeneric($customer) ? self::GENERIC_NUMBER : CustomerNumber::for($customer);
+        return self::isGeneric($customer) ? self::GENERIC_NUMBER : CustomerNumber::for($customer, $sentAt);
     }
 
     private static function isGeneric(CustomerData $customer): bool

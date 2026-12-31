@@ -2,6 +2,7 @@
 
 namespace Noop\Moloni\Support;
 
+use Carbon\CarbonInterface;
 use Noop\Moloni\Data\CustomerData;
 use Noop\Moloni\Enums\FailureType;
 use Noop\Moloni\Exceptions\MoloniException;
@@ -16,8 +17,10 @@ final class CustomerNumber
     /**
      * {prefix}{yy}-{key}, with F at the end for a final consumer. Moloni allows 20 characters; a
      * longer key is refused rather than cut, so two customers never share a number.
+     *
+     * @param  CarbonInterface|null  $sentAt  When it was sent, for a customer without a creation date; now when null.
      */
-    public static function for(CustomerData $customer): string
+    public static function for(CustomerData $customer, ?CarbonInterface $sentAt = null): string
     {
         $prefix = config('moloni.prefix');
 
@@ -29,7 +32,7 @@ final class CustomerNumber
             throw new MoloniException(Message::get('The customer has no key to build its Moloni number from.'), FailureType::Validation);
         }
 
-        $head = trim($prefix).($customer->createdAt ?? now())->format('y').'-';
+        $head = trim($prefix).($customer->createdAt ?? $sentAt ?? now())->format('y').'-';
         $suffix = Vat::isFinalConsumer($customer->vat) ? 'F' : '';
         $room = self::MAX_LENGTH - mb_strlen($head) - mb_strlen($suffix);
 

@@ -19,6 +19,7 @@ All notable changes to this package are documented here. The format follows [Kee
 - `InvoiceData` and `InvoiceLine` totals follow the configured platform's VAT rounding (unchanged on classic).
 - The reissue of a lost document that cannot be looked for (Moloni refuses or does not answer, or the configured company or platform changed) becomes `unknown`, no longer `failed`, on either platform: failing it let another request issue the same invoice again. Reconcile it.
 - `Moloni::reissue()` refuses an unknown document whose company, document set or reference is not the one a new document would have, on either platform: the lost one was only looked for by the new ones, so the lost one could be issued twice. Reconcile it first.
+- A lost document of a final consumer is only taken for one found in Moloni with that customer's own number, on either platform; on classic any final consumer's document with the same reference, series and total was taken before. Otherwise it stays `unknown`.
 - `InvoiceDocument::openForVat()` only returns documents of the configured platform.
 - With Moloni ON, `Moloni::pdfLink()` throws, as there are no links, and `DownloadPdfAction` serves the PDF through the application.
 
