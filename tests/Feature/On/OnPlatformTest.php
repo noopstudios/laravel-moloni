@@ -518,6 +518,19 @@ it('takes a document without VAT number for its own only with its customer numbe
     expect(Moloni::invoice(opAsk(customer: opCustomer(null)))->status)->toBe($status);
 })->with([['GR26-ACMEF', DocumentStatus::Issued], ['GR26-OTHERF', DocumentStatus::Unknown]]);
 
+it('finds a lost document without VAT number again in the next year', function () {
+    travelTo(Carbon::parse('2026-12-31 22:00:00'));
+    opLedger()->loseNextAnswer();
+    $lost = Moloni::invoice(opAsk(customer: opCustomer(null)));
+    travelTo(Carbon::parse('2027-01-01 10:00:00'));
+
+    $reissued = Moloni::reissue($lost)->refresh();
+
+    expect($reissued->status)->toBe(DocumentStatus::Issued)
+        ->and($reissued->document_id)->toBe(7001)
+        ->and(opLedger()->inserts)->toBe(1);
+});
+
 it('reads the companies again for another API key', function () {
     $platform = app(Platform::class);
     opLedger()->onAnswer(['companies' => FakeOn::pages([['companyId' => 5, 'name' => 'First', 'vat' => null, 'countryId' => 1]])]);

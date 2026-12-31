@@ -2,8 +2,10 @@
 
 namespace Noop\Moloni\On;
 
+use Carbon\CarbonImmutable;
 use Closure;
 use Noop\Moloni\Actions\RequestReceipt;
+use Noop\Moloni\Data\CustomerData;
 use Noop\Moloni\Data\InvoiceData;
 use Noop\Moloni\Data\Reconciliation;
 use Noop\Moloni\Enums\DocumentType;
@@ -80,9 +82,19 @@ class OnReconciler
 
         $invoice = $document->payload['invoice'] ?? null;
 
-        return Vat::isFinalConsumer($header->vat)
-            && is_array($invoice)
-            && $header->customerNumber === OnCustomers::numberOf(InvoiceData::fromArray($invoice)->customer);
+        if (! is_array($invoice) || ! Vat::isFinalConsumer($header->vat)) {
+            return false;
+        }
+
+        $customer = InvoiceData::fromArray($invoice)->customer;
+
+        // Its number then has the year it was sent in, which may not be the current one.
+        if ($customer->createdAt === null && $header->date !== null) {
+            $sentAt = CarbonImmutable::parse($header->date)->setTimezone(now()->getTimezone());
+            $customer = CustomerData::fromArray(['createdAt' => $sentAt->format(CustomerData::DATE_FORMAT)] + $customer->toArray());
+        }
+
+        return $header->customerNumber === OnCustomers::numberOf($customer);
     }
 
     private function settlesExactly(InvoiceDocument $receipt, int $documentId): bool
