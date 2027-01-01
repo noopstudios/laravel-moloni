@@ -82,6 +82,29 @@ it('reads only the top-level product categories', function () {
         && $request['parent_id'] === 0);
 });
 
+it('reads every product category with its path, asking only for those with subcategories', function () {
+    useMoloniSettings(['company_id' => 5]);
+    $levels = [
+        0 => [['category_id' => 3, 'name' => 'Services', 'num_categories' => '1'], ['category_id' => 4, 'name' => 'Goods', 'num_categories' => '0']],
+        3 => [['category_id' => 7, 'name' => 'Hosting', 'num_categories' => '1']],
+        // A loop, as no answer should send the package round forever.
+        7 => [['category_id' => 8, 'name' => 'Email', 'num_categories' => '0'], ['category_id' => 3, 'name' => 'Services', 'num_categories' => '1']],
+    ];
+    Http::fake([
+        '*/grant/*' => moloniGrant(),
+        '*/productCategories/getAll/*' => fn (Request $request) => Http::response($levels[$request['parent_id']]),
+    ]);
+    $catalog = app(MoloniCatalog::class);
+
+    expect($catalog->productCategoryTree()->pluck('path', 'category_id')->all())
+        ->toBe([3 => 'Services', 7 => 'Services › Hosting', 8 => 'Services › Hosting › Email', 4 => 'Goods'])
+        ->and($catalog->productCategoryTree())->toHaveCount(4)
+        ->and($catalog->productCategories())->toHaveCount(2);
+
+    // Three levels, cached, and the top level again for productCategories().
+    expect(Http::recorded(fn (Request $request) => str_contains($request->url(), '/productCategories/getAll/')))->toHaveCount(4);
+});
+
 it('reads global lists without a company configured', function () {
     Http::fake([
         '*/grant/*' => moloniGrant(),

@@ -79,8 +79,8 @@ class SettingsProblems
         }
 
         if ($this->settings->default_category_id !== null) {
-            $this->expectId('default_category_id', 'default_category_id', $this->settings->default_category_id, $this->catalog->productCategories(...), 'category_id',
-                fn (int $id) => __('The default category :id is not a top-level product category in Moloni.', ['id' => $id]));
+            $this->expectId('default_category_id', 'default_category_id', $this->settings->default_category_id, $this->catalog->productCategoryTree(...), 'category_id',
+                fn (int $id) => __('The default category :id does not exist in Moloni.', ['id' => $id]));
         }
 
         if ($this->settings->default_unit_id !== null) {

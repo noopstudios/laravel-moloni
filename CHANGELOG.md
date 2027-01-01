@@ -2,6 +2,19 @@
 
 All notable changes to this package are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## 0.3.2 - Unreleased
+
+Adds what an application needs to keep its own catalogue of products linked to classic Moloni. There is no migration and no breaking change. Update from 0.3.1 with `composer update noopstudios/laravel-moloni` and restart the workers (`php artisan queue:restart`).
+
+### Added
+
+- `Catalog\MoloniProducts`, for classic Moloni: `find()` reads a product by its id and checks that it is that product and of the configured company, `findByReference()` and `search()` look for products, and `create()` creates one in the category given. They return a `Data\CatalogProduct`. With Moloni ON configured they are refused (`Validation`).
+- `MoloniCatalog::productCategoryTree()`: every product category, with its `path`. `productCategories()` still lists the top level only.
+
+### Changed
+
+- The settings screen offers subcategories too as the default category, and the readiness check (`moloni:check`) accepts one on classic Moloni.
+
 ## 0.3.1 - 2026-12-31
 
 Fixes how lost documents are recovered, on both platforms. Update from 0.3.0 with `composer update noopstudios/laravel-moloni` and restart the workers (`php artisan queue:restart`). There is no migration and no breaking change: no public method, data class, enum case, event, setting or configuration key was removed or changed in an incompatible way. From 0.2, follow [Upgrading from 0.2](#upgrading-from-02) below.

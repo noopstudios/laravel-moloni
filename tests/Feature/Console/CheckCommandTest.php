@@ -85,7 +85,7 @@ it('reports every configured id missing from Moloni', function () {
         ->toContain('fiscal zone PT')
         ->toContain('payment method')
         ->toContain('maturity date')
-        ->toContain('top-level product category')
+        ->toContain('category 51')
         ->toContain('unit')
         ->toContain('tax 81')
         ->toContain('M44');
