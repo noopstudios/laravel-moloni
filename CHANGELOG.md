@@ -8,7 +8,7 @@ Adds what an application needs to keep its own catalogue of products linked to c
 
 ### Added
 
-- `Catalog\MoloniProducts`, for classic Moloni: `find()` reads a product by its id and checks that it is that product and of the configured company, `findByReference()` and `search()` look for products, and `create()` creates one in the category given. They return a `Data\CatalogProduct`. With Moloni ON configured they are refused (`Validation`).
+- `Catalog\MoloniProducts`, for classic Moloni: `find()` reads a product by its id and checks that it is that product and of the configured company, `findByReference()` and `search()` look for products, and `createService()` creates a service in the category given. They return a `Data\CatalogProduct`. With Moloni ON configured they are refused (`Validation`).
 - `MoloniCatalog::productCategoryTree()`: every product category, with its `path`. `productCategories()` still lists the top level only.
 
 ### Changed

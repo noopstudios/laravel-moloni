@@ -100,7 +100,7 @@ it('searches products, leaving out the empty row of a search without results', f
 it('creates a service product in the category given', function () {
     fakeMoloniProducts(['*/products/getByReference/*' => Http::response([]), '*/products/insert/*' => ['valid' => 1, 'product_id' => 401]]);
 
-    $product = app(MoloniProducts::class)->create(' SMS ', 'Envio de SMS', '0.0250', 23, 77);
+    $product = app(MoloniProducts::class)->createService(' SMS ', 'Envio de SMS', '0.0250', 23, 77);
 
     expect($product->id)->toBe(401)
         ->and($product->reference)->toBe('SMS')
@@ -117,7 +117,7 @@ it('creates a service product in the category given', function () {
 it('creates a product without VAT with its exemption', function () {
     fakeMoloniProducts(['*/products/getByReference/*' => Http::response([]), '*/products/insert/*' => ['valid' => 1, 'product_id' => 401]]);
 
-    expect(app(MoloniProducts::class)->create('FORM', 'Formação', '100', 0, 77, 'M07'))
+    expect(app(MoloniProducts::class)->createService('FORM', 'Formação', '100', 0, 77, 'M07'))
         ->toEqual(new CatalogProduct(401, 'FORM', 'Formação', '100', 0.0, 'M07', 77));
     Http::assertSent(fn (Request $request) => str_contains($request->url(), '/products/insert/')
         && $request['exemption_reason'] === 'M07' && ! isset($request['taxes']));
@@ -126,7 +126,7 @@ it('creates a product without VAT with its exemption', function () {
 it('refuses a reference Moloni already has, without creating anything', function () {
     fakeMoloniProducts(['*/products/getByReference/*' => [moloniProduct(['reference' => 'sms '])]]);
 
-    $e = catchMoloniException(fn () => app(MoloniProducts::class)->create('SMS', 'Envio de SMS', '0.025', 23, 77));
+    $e = catchMoloniException(fn () => app(MoloniProducts::class)->createService('SMS', 'Envio de SMS', '0.025', 23, 77));
 
     expect($e->type)->toBe(FailureType::Validation)
         ->and($e->getMessage())->toContain('SMS')
@@ -139,14 +139,14 @@ it('finds the product created when the answer to its insert is lost', function (
         '*/products/insert/*' => Http::response('', 502),
     ]);
 
-    expect(app(MoloniProducts::class)->create('SMS', 'Envio de SMS', '0.025', 23, 77)->id)->toBe(401)
+    expect(app(MoloniProducts::class)->createService('SMS', 'Envio de SMS', '0.025', 23, 77)->id)->toBe(401)
         ->and(sentTo('products/insert'))->toBe(1);
 });
 
 it('is Unknown when a lost insert cannot be found', function () {
     fakeMoloniProducts(['*/products/getByReference/*' => Http::response([]), '*/products/insert/*' => Http::response('', 502)]);
 
-    expect(catchMoloniException(fn () => app(MoloniProducts::class)->create('SMS', 'Envio de SMS', '0.025', 23, 77))->type)->toBe(FailureType::Unknown)
+    expect(catchMoloniException(fn () => app(MoloniProducts::class)->createService('SMS', 'Envio de SMS', '0.025', 23, 77))->type)->toBe(FailureType::Unknown)
         ->and(sentTo('products/insert'))->toBe(1);
 });
 
@@ -154,7 +154,7 @@ it('creates nothing without a default unit, or with an exemption that does not g
     useMoloniSettings($settings);
     fakeMoloniProducts(['*/products/getByReference/*' => Http::response([])]);
 
-    expect(catchMoloniException(fn () => app(MoloniProducts::class)->create('SMS', 'Envio de SMS', '0.025', $rate, 77, $exemption))->type)->toBe(FailureType::Validation)
+    expect(catchMoloniException(fn () => app(MoloniProducts::class)->createService('SMS', 'Envio de SMS', '0.025', $rate, 77, $exemption))->type)->toBe(FailureType::Validation)
         ->and(sentTo('products/insert'))->toBe(0);
 })->with([
     'no unit' => [['default_unit_id' => null], 23.0, null],
@@ -173,7 +173,7 @@ it('refuses everything without a company, or on Moloni ON', function (array $set
         fn () => $products->find(1),
         fn () => $products->findByReference('SMS'),
         fn () => $products->search('sms'),
-        fn () => $products->create('SMS', 'SMS', '1', 23, 77),
+        fn () => $products->createService('SMS', 'SMS', '1', 23, 77),
     ] as $call) {
         expect(catchMoloniException($call)->type)->toBe(FailureType::Validation);
     }

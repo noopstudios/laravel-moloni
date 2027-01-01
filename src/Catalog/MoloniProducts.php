@@ -108,7 +108,7 @@ class MoloniProducts
      * @throws InvalidArgumentException For an empty name or reference, or a malformed price or rate.
      * @throws MoloniException
      */
-    public function create(string $reference, string $name, string $unitNetPrice, float $taxRate, int $categoryId, ?string $exemptionReason = null): CatalogProduct
+    public function createService(string $reference, string $name, string $unitNetPrice, float $taxRate, int $categoryId, ?string $exemptionReason = null): CatalogProduct
     {
         $this->companyId();
         $reference = trim($reference);
@@ -139,7 +139,7 @@ class MoloniProducts
     /**
      * Inserts the product of a line whose reference was just looked up and not found.
      *
-     * @internal For create() and ProductResolver.
+     * @internal For createService() and ProductResolver.
      *
      * @throws MoloniException
      */

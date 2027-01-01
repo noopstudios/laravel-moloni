@@ -277,11 +277,11 @@ $products = app(\Noop\Moloni\Catalog\MoloniProducts::class);
 $products->find(1001);                  // ?CatalogProduct
 $products->findByReference('SMS');      // ?CatalogProduct, referência exata
 $products->search('sms');               // list<CatalogProduct>, por nome ou referência (os primeiros 50)
-$products->create('SMS', 'Envio de SMS', '0.025', 23, categoryId: 20);
+$products->createService('SMS', 'Envio de SMS', '0.025', 23, categoryId: 20);
 ```
 
 - O `find()` confirma o id e a empresa da resposta, porque o Moloni pode responder a um id desconhecido com outro artigo. Confirme assim um id guardado antes de o usar: pode ser de outra empresa.
-- O `create()` cria um serviço sem stock, na unidade predefinida e na categoria dada (com IVA 0, leva também o motivo de isenção). Uma referência que já existe é recusada (`Validation`), por isso repetir o pedido depois de uma falha nunca cria um segundo artigo. Se a resposta do Moloni se perder, o artigo procura-se uma vez pela referência; sem o encontrar, a falha é `Unknown`.
+- O `createService()` cria um serviço sem stock, na unidade predefinida e na categoria dada (com IVA 0, leva também o motivo de isenção). Uma referência que já existe é recusada (`Validation`), por isso repetir o pedido depois de uma falha nunca cria um segundo artigo. Se a resposta do Moloni se perder, o artigo procura-se uma vez pela referência; sem o encontrar, a falha é `Unknown`.
 - Nada fica em cache: não chame estes métodos dentro de uma transação da base de dados.
 
 ### Valores e totais
