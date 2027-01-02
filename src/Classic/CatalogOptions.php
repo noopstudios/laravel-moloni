@@ -32,7 +32,7 @@ class CatalogOptions
             CatalogList::Taxes => self::toOptions($this->catalog->taxes(), 'tax_id', fn (array $row): string => $label('name', 'fiscal_zone')($row).(is_numeric($row['value'] ?? null) ? " ({$row['value']}%)" : '')),
             CatalogList::TaxExemptions => self::toOptions($this->catalog->taxExemptions(), null, $label('code', 'name')),
             CatalogList::MeasurementUnits => self::toOptions($this->catalog->measurementUnits(), 'unit_id', $label('name')),
-            CatalogList::ProductCategories => self::toOptions($this->catalog->productCategories(), 'category_id', $label('name')),
+            CatalogList::ProductCategories => self::toOptions($this->catalog->productCategoryTree(), 'category_id', $label('path')),
         };
     }
 

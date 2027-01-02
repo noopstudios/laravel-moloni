@@ -2,6 +2,7 @@
 
 namespace Noop\Moloni\Catalog;
 
+use Closure;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Str;
@@ -93,6 +94,23 @@ class MoloniCatalog
         return $this->forCompany('productCategories/getAll', ['parent_id' => 0]);
     }
 
+    /**
+     * Every product category, each followed by its own subcategories. Besides Moloni's fields, a
+     * row has `path`: its name after those of the categories above it ("Services › Hosting").
+     *
+     * Moloni lists one level per request, so this costs one request for each category that has
+     * subcategories, once a day.
+     *
+     * @return Collection<int, array<string, mixed>>
+     */
+    public function productCategoryTree(): Collection
+    {
+        $endpoint = 'productCategories/getAll';
+        $companyId = $this->companyId($endpoint);
+
+        return $this->rows("{$companyId}.{$endpoint}.tree", fn () => $this->categoriesUnder(0, '', $companyId));
+    }
+
     public function countryId(string $iso): int
     {
         $country = $this->countries()->first(fn (array $row) => $this->sameCode($row['iso_3166_1'] ?? null, $iso));
@@ -152,14 +170,43 @@ class MoloniCatalog
      */
     private function forCompany(string $endpoint, array $params = []): Collection
     {
-        $companyId = app(MoloniSettings::class)->companyIdOrNull();
-
-        if ($companyId === null) {
-            throw new MoloniException(Message::get('No Moloni company is configured, so :endpoint cannot be read.', ['endpoint' => $endpoint]), FailureType::Validation);
-        }
+        $companyId = $this->companyId($endpoint);
 
         // Sent explicitly so the request always matches the cache key.
         return $this->remember("{$companyId}.{$endpoint}", $endpoint, [...$params, 'company_id' => $companyId]);
+    }
+
+    private function companyId(string $endpoint): int
+    {
+        return app(MoloniSettings::class)->companyIdOrNull()
+            ?? throw new MoloniException(Message::get('No Moloni company is configured, so :endpoint cannot be read.', ['endpoint' => $endpoint]), FailureType::Validation);
+    }
+
+    /**
+     * @param  array<int, true>  $above  The ids of the categories above, so a loop in Moloni's answers ends.
+     * @return list<array<string, mixed>>
+     */
+    private function categoriesUnder(int $parentId, string $path, int $companyId, array $above = []): array
+    {
+        $categories = [];
+
+        foreach ($this->read('productCategories/getAll', ['parent_id' => $parentId, 'company_id' => $companyId]) as $row) {
+            $id = is_numeric($row['category_id'] ?? null) ? (int) $row['category_id'] : 0;
+
+            if ($id <= 0 || isset($above[$id])) {
+                continue;
+            }
+
+            $name = is_scalar($row['name'] ?? null) ? (string) $row['name'] : '';
+            $row['path'] = $path === '' ? $name : "{$path} › {$name}";
+            $categories[] = $row;
+
+            if (is_numeric($row['num_categories'] ?? null) && (int) $row['num_categories'] > 0) {
+                array_push($categories, ...$this->categoriesUnder($id, $row['path'], $companyId, $above + [$id => true]));
+            }
+        }
+
+        return $categories;
     }
 
     /**
@@ -168,13 +215,34 @@ class MoloniCatalog
      */
     private function remember(string $key, string $endpoint, array $params): Collection
     {
+        return $this->rows($key, fn () => $this->read($endpoint, $params));
+    }
+
+    /**
+     * @param  array<string, mixed>  $params
+     * @return list<array<string, mixed>>
+     */
+    private function read(string $endpoint, array $params): array
+    {
+        /** @var list<array<string, mixed>> $rows */
+        $rows = array_values(array_filter($this->connector->readAll($endpoint, $params), is_array(...)));
+
+        return $rows;
+    }
+
+    /**
+     * @param  Closure(): list<array<string, mixed>>  $read
+     * @return Collection<int, array<string, mixed>>
+     */
+    private function rows(string $key, Closure $read): Collection
+    {
         $generation = Cache::rememberForever(self::GENERATION_KEY, fn () => (string) Str::uuid());
 
         // A failed read throws inside the callback, so nothing is cached for it.
         $rows = Cache::remember(
             "moloni.catalog.{$generation}.{$key}",
             self::TTL_SECONDS,
-            fn () => array_values(array_filter($this->connector->readAll($endpoint, $params), is_array(...))),
+            $read,
         );
 
         /** @var list<array<string, mixed>> $rows */
