@@ -2,7 +2,7 @@
 
 All notable changes to this package are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-## 0.3.2 - Unreleased
+## 0.3.2 - 2027-01-02
 
 Adds what an application needs to keep its own catalogue of products linked to classic Moloni. There is no migration and no breaking change. Update from 0.3.1 with `composer update noopstudios/laravel-moloni` and restart the workers (`php artisan queue:restart`).
 
